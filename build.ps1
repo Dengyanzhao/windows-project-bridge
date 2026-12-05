@@ -15,6 +15,7 @@ foreach ($asset in 'localhost-run.known_hosts','project-bwrap') {
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'third-party') -Destination $app -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $app
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $app
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs') -Destination $app -Recurse -Force
 Set-Content -LiteralPath (Join-Path $app 'portable.flag') -Value 'Windows Project Bridge portable mode' -Encoding ascii
 Compress-Archive -LiteralPath $app -DestinationPath (Join-Path $output 'WindowsProjectBridge-portable-x64.zip') -CompressionLevel Optimal -Force
