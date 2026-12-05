@@ -1,0 +1,278 @@
+import difflib
+import fnmatch
+import hashlib
+import os
+import re
+import secrets
+import stat
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+
+MAX_BYTES = 128 * 1024
+FILE_PERMISSIONS = {
+    "ask": "请求审批",
+    "smart": "帮我审批",
+    "full": "完全允许访问项目文件夹",
+}
+AUTO_APPROVAL_SUFFIXES = {".md", ".markdown", ".rst", ".txt", ".adoc"}
+AUTO_APPROVAL_MAX_LINES = 80
+REVIEW_DOCUMENT_NAMES = ("requirements*.txt", "constraints*.txt", "cmakelists.txt",
+                         "agents.md", "claude.md", "gemini.md", "copilot-instructions.md")
+BLOCKED = {
+    ".git", ".svn", ".hg", ".ssh", ".aws", ".azure", ".gnupg", ".kube",
+    "node_modules", ".venv", "venv", "__pycache__", ".codex", "appdata",
+    ".npmrc", ".pypirc", ".netrc", ".git-credentials", "desktop.ini",
+}
+SECRET_PATTERNS = (
+    ".env*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*",
+    "credentials*", "secrets*", "service-account*.json",
+)
+WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?", re.I)
+
+
+def usable_name(name, full=False):
+    key = name.casefold()
+    return (
+        name and not name.endswith((" ", ".")) and "~" not in name
+        and not any(char in '<>:"/\\|?*' or ord(char) < 32 for char in name)
+        and not WINDOWS_DEVICE.fullmatch(name)
+        and (full or key not in BLOCKED
+             and not any(fnmatch.fnmatchcase(key, pattern) for pattern in SECRET_PATTERNS))
+        and not key.startswith(".gemini-bridge-")
+    )
+
+
+def check_entry(info, file_only=False):
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("Links and junctions are outside the workspace access policy.")
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+        return
+    if not file_only and stat.S_ISDIR(info.st_mode):
+        return
+    raise ValueError("Only ordinary folders and single-link files are accessible.")
+
+
+@dataclass
+class Edit:
+    path: str
+    before: bytes | None
+    after: bytes
+    diff: str
+    created: float
+    status: str = "pending"
+
+
+class Project:
+    def __init__(self, folder, file_permission, emit):
+        self.root = Path(folder).resolve(strict=True)
+        if not self.root.is_dir() or self.root == Path(self.root.anchor):
+            raise ValueError("请选择一个具体项目目录。")
+        for part in self.root.parts[1:]:
+            if not usable_name(part):
+                raise ValueError("请选择普通项目目录。")
+        if isinstance(file_permission, bool):
+            file_permission = "ask" if file_permission else "read"
+        if file_permission not in {*FILE_PERMISSIONS, "read"}:
+            raise ValueError("Unrecognized project file permission.")
+        self.file_permission = file_permission
+        self.allow_edits = file_permission != "read"
+        self.workspace_id = secrets.token_urlsafe(18)
+        self.emit = emit
+        self.lock = threading.RLock()
+        self.active = True
+        self.edits = {}
+
+    def stop(self):
+        with self.lock:
+            self.active = False
+            self.edits.clear()
+
+    def path(self, relative, allow_missing=False):
+        if not self.active:
+            raise ValueError("Workspace access is closed.")
+        if len(relative) > 1024:
+            raise ValueError("Path is too long.")
+        parts = relative.replace("\\", "/").split("/") if relative != "." else []
+        candidate = self.root
+        for ancestor in (*reversed(self.root.parents), self.root):
+            check_entry(ancestor.lstat())
+        for index, part in enumerate(parts):
+            if not usable_name(part, full=self.file_permission == "full"):
+                raise ValueError("Use an accessible project-relative path.")
+            candidate = candidate / part
+            try:
+                check_entry(candidate.lstat())
+            except FileNotFoundError:
+                if allow_missing and index == len(parts) - 1:
+                    return candidate
+                raise ValueError("Path was not found.") from None
+        return candidate
+
+    def entries(self, path="."):
+        base = self.path(path)
+        with os.scandir(base) as entries:
+            for entry in entries:
+                if not usable_name(entry.name, full=self.file_permission == "full"):
+                    continue
+                try:
+                    # On Windows DirEntry.stat() does not report the file's link count.
+                    info = Path(entry.path).lstat()
+                    check_entry(info)
+                except (OSError, ValueError):
+                    continue
+                yield Path(entry.path).relative_to(self.root).as_posix(), stat.S_ISDIR(info.st_mode)
+
+    def list_dir(self, path):
+        from itertools import islice
+
+        self.emit("log", f"列目录  {path}")
+        entries = list(islice(self.entries(path), 301))
+        return {
+            "entries": [{"path": name, "type": "directory" if folder else "file"}
+                        for name, folder in sorted(entries[:300])],
+            "truncated": len(entries) > 300,
+        }
+
+    def load(self, relative):
+        with self.path(relative).open("rb") as stream:
+            check_entry(os.fstat(stream.fileno()), file_only=True)
+            content = stream.read(MAX_BYTES + 1)
+        if len(content) > MAX_BYTES or b"\0" in content:
+            raise ValueError("Only UTF-8 text files up to 128 KiB are supported.")
+        content.decode("utf-8-sig")
+        return content
+
+    def read(self, relative, start_line, line_count):
+        self.emit("log", f"读取  {relative}")
+        content = self.load(relative)
+        lines = content.decode("utf-8-sig").splitlines(keepends=True)
+        start = min(start_line - 1, len(lines))
+        end = min(start + line_count, len(lines))
+        return {"content": "".join(lines[start:end]), "total_lines": len(lines),
+                "next_line": end + 1 if end < len(lines) else None,
+                "sha256": hashlib.sha256(content).hexdigest()}
+
+    def search(self, query, path):
+        self.emit("log", f"搜索  {path}")
+        self.path(path)
+        queue = [(path, 0)]
+        inspected = 0
+        matches = []
+        while queue:
+            folder, depth = queue.pop()
+            for relative, is_folder in self.entries(folder):
+                inspected += 1
+                if inspected > 1500 or len(matches) >= 50:
+                    return {"matches": matches[:50], "truncated": True}
+                if is_folder:
+                    if depth < 12:
+                        queue.append((relative, depth + 1))
+                    continue
+                try:
+                    content = self.load(relative).decode("utf-8-sig")
+                except (OSError, ValueError):
+                    continue
+                for line_no, line in enumerate(content.splitlines(), 1):
+                    if query.casefold() in line.casefold():
+                        matches.append({"path": relative, "line": line_no, "text": line[:300]})
+                        if len(matches) >= 50:
+                            return {"matches": matches, "truncated": True}
+        return {"matches": matches, "truncated": False}
+
+    def propose(self, path, content, expected_sha256):
+        with self.lock:
+            if not self.allow_edits:
+                raise ValueError("Local owner started this workspace in read-only mode.")
+            target = self.path(path, allow_missing=True)
+            if target == self.root:
+                raise ValueError("Choose a text file.")
+            before = self.load(path) if target.exists() else None
+            digest = hashlib.sha256(before).hexdigest() if before is not None else ""
+            if digest != expected_sha256:
+                raise ValueError("File changed or already exists. Read it again.")
+            after = content.encode("utf-8")
+            if before and before.startswith(b"\xef\xbb\xbf"):
+                after = b"\xef\xbb\xbf" + after
+            if len(after) > MAX_BYTES or b"\0" in after:
+                raise ValueError("Only UTF-8 text files up to 128 KiB are supported.")
+            if before == after:
+                return {"status": "unchanged"}
+            old = (before or b"").decode("utf-8-sig")
+            delta = list(difflib.unified_diff(
+                old.splitlines(keepends=True), content.splitlines(keepends=True),
+                fromfile="当前文件", tofile="拟议修改",
+            ))
+            relative = target.relative_to(self.root)
+            changed_lines = sum(line.startswith(("+", "-")) for line in delta[2:])
+            if self.file_permission == "full" or (
+                self.file_permission == "smart"
+                and before is not None
+                and all(not part.startswith(".") for part in relative.parts)
+                and relative.suffix.casefold() in AUTO_APPROVAL_SUFFIXES
+                and not any(fnmatch.fnmatchcase(relative.name.casefold(), pattern)
+                            for pattern in REVIEW_DOCUMENT_NAMES)
+                and not content.isspace() and bool(content)
+                and 1 <= changed_lines <= AUTO_APPROVAL_MAX_LINES
+            ):
+                result = self.apply_edit(path, before, after)
+                if result == "applied":
+                    self.emit("log", f"自动写入  {path}")
+                return {"status": result}
+
+            expiry = time.monotonic() - 900
+            self.edits = {key: edit for key, edit in self.edits.items() if edit.created > expiry}
+            if len(self.edits) >= 24 or sum(edit.status == "pending" for edit in self.edits.values()) >= 6:
+                raise ValueError("The local approval inbox has reached its limit.")
+            patch = "".join(line if line.endswith("\n") else line + "\n\\ 文件末尾无换行\n" for line in delta)
+            request_id = secrets.token_urlsafe(12)
+            self.edits[request_id] = Edit(path, before, after, patch, time.monotonic())
+            self.emit("edit", request_id)
+            return {"status": "pending", "request_id": request_id}
+
+    def edit_status(self, request_id):
+        with self.lock:
+            edit = self.edits.get(request_id)
+            if not self.active or edit is None or time.monotonic() - edit.created > 900:
+                return "expired"
+            return edit.status
+
+    def decide(self, request_id, approved):
+        with self.lock:
+            if self.edit_status(request_id) != "pending":
+                return "expired"
+            edit = self.edits[request_id]
+            if not approved:
+                edit.status = "rejected"
+                return edit.status
+            edit.status = self.apply_edit(edit.path, edit.before, edit.after)
+            return edit.status
+
+    def apply_edit(self, path, before, after):
+        target = self.path(path, allow_missing=True)
+        if (self.load(path) if target.exists() else None) != before:
+            return "conflict"
+        descriptor, name = tempfile.mkstemp(prefix=".gemini-bridge-", dir=target.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(after)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if before is None:
+                try:
+                    if os.name == "nt":
+                        os.rename(name, target)
+                    else:
+                        os.link(name, target)
+                except FileExistsError:
+                    return "conflict"
+            else:
+                if self.load(path) != before:
+                    return "conflict"
+                os.replace(name, target)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        return "applied"

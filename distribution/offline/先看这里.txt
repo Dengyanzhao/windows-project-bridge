@@ -1,0 +1,17 @@
+Windows 项目桥接 v2.2.1 · 完整离线版
+
+适用环境
+64 位 x64 Windows 10（2004 或以上）或 Windows 11。运行终端需要支持硬件虚拟化。软件本身仍是绿色版，设置保存在 WindowsProjectBridge\data。
+
+第一次使用终端
+1. 完整解压 ZIP。双击「安装终端环境.cmd」，按提示允许管理员权限。
+2. 如果提示重启，请保存工作并重启电脑，然后再双击一次「安装终端环境.cmd」。脚本从包内安装微软 WSL，导入 Ubuntu 22.04，并安装可运行 pdflatex、BibTeX 和常用论文宏包的 TeX Live。
+3. 显示安装完成后，打开 WindowsProjectBridge\WindowsProjectBridge.exe。选择项目并连接自己的 Gemini 账号。连接 Gemini 网页端仍需要联网。
+
+只用项目文件功能
+可直接双击 WindowsProjectBridge\WindowsProjectBridge.exe。可以跳过终端安装。
+
+技术说明
+首次离线导入的 Ubuntu 注册在当前 Windows 用户下，镜像解包到 %LOCALAPPDATA%\WindowsProjectBridge-Terminal。请给系统盘预留数 GB 可用空间。独立 Linux 工具或语言依赖可能仍需要另行安装。
+如果已有 Ubuntu-22.04（WSL2），安装脚本会沿用。如果同名发行版是 WSL1，请先备份，再由你决定是否转换。其他发行版保持原样。
+这里的 WSL 安装包、Ubuntu 镜像和 TeX Live 软件包均为官方原件。安装前脚本会检查 SHA-256。在已有发行版上，脚本会沿用已满足要求的 TeX Live，且不会主动降级或移除系统软件包。

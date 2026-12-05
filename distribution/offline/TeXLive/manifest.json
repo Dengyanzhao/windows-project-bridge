@@ -1,0 +1,326 @@
+[
+  {
+    "package": "tex-common",
+    "version": "6.17",
+    "file": "tex-common_6.17_all.deb",
+    "archive_path": "pool/universe/t/tex-common/tex-common_6.17_all.deb",
+    "source_package": "tex-common",
+    "sha256": "05b039c480f13534b3d93a6edc99da092ac911dd0b65878eaf3f209b36373fd8",
+    "bytes": 33718
+  },
+  {
+    "package": "fonts-gfs-baskerville",
+    "version": "1.1-6",
+    "file": "fonts-gfs-baskerville_1.1-6_all.deb",
+    "archive_path": "pool/universe/f/fonts-gfs-baskerville/fonts-gfs-baskerville_1.1-6_all.deb",
+    "source_package": "fonts-gfs-baskerville",
+    "sha256": "6b697a25b752b48a0bc0862cb2ad7aa7f978da7f273e7593f305155bb246a0b2",
+    "bytes": 43716
+  },
+  {
+    "package": "fonts-gfs-porson",
+    "version": "1.1-7",
+    "file": "fonts-gfs-porson_1.1-7_all.deb",
+    "archive_path": "pool/universe/f/fonts-gfs-porson/fonts-gfs-porson_1.1-7_all.deb",
+    "source_package": "fonts-gfs-porson",
+    "sha256": "cdd2d38de4921daba5e997c1e3aecb7e1494720c413c4578620e850fc6599d85",
+    "bytes": 33856
+  },
+  {
+    "package": "fonts-lmodern",
+    "version": "2.004.5-6.1",
+    "file": "fonts-lmodern_2.004.5-6.1_all.deb",
+    "archive_path": "pool/universe/l/lmodern/fonts-lmodern_2.004.5-6.1_all.deb",
+    "source_package": "lmodern",
+    "sha256": "eba26a51fed8ceef0b1b9577807cead7ea0a06f7f1a0cbb7a08c103950db498f",
+    "bytes": 4532156
+  },
+  {
+    "package": "libapache-pom-java",
+    "version": "18-1",
+    "file": "libapache-pom-java_18-1_all.deb",
+    "archive_path": "pool/universe/a/apache-pom/libapache-pom-java_18-1_all.deb",
+    "source_package": "apache-pom",
+    "sha256": "38fde8f153cd0162605a5ed091bf2088acf3dcab68bb345a9d9b27c96e2ed2f5",
+    "bytes": 4720
+  },
+  {
+    "package": "libcommons-parent-java",
+    "version": "43-1",
+    "file": "libcommons-parent-java_43-1_all.deb",
+    "archive_path": "pool/universe/c/commons-parent/libcommons-parent-java_43-1_all.deb",
+    "source_package": "commons-parent",
+    "sha256": "9b7c212508b3c4e89c7cdc5d1bab6814b379baf9a865e954fa389fa1d118ddaa",
+    "bytes": 10832
+  },
+  {
+    "package": "libcommons-logging-java",
+    "version": "1.2-2",
+    "file": "libcommons-logging-java_1.2-2_all.deb",
+    "archive_path": "pool/universe/libc/libcommons-logging-java/libcommons-logging-java_1.2-2_all.deb",
+    "source_package": "libcommons-logging-java",
+    "sha256": "a0ebbccb9e6e9a0a5192a6cee6e2a8fd9dcc60cf311fa7df2a2aa2ceaa48a02d",
+    "bytes": 60320
+  },
+  {
+    "package": "libice6",
+    "version": "2:1.0.10-1build2",
+    "file": "libice6_1.0.10-1build2_amd64.deb",
+    "archive_path": "pool/main/libi/libice/libice6_1.0.10-1build2_amd64.deb",
+    "source_package": "libice",
+    "sha256": "eea6d52d12ad610d70b0f70c825ed3c560dafb09f4c272e3c6b0b493d984d13f",
+    "bytes": 42606
+  },
+  {
+    "package": "libkpathsea6",
+    "version": "2021.20210626.59705-1ubuntu0.3",
+    "file": "libkpathsea6_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "archive_path": "pool/main/t/texlive-bin/libkpathsea6_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "source_package": "texlive-bin",
+    "sha256": "98eba7cadb0503da29c0557d95652e9c21f43710bed331d05a962515e6690a3c",
+    "bytes": 60580
+  },
+  {
+    "package": "libpaper1",
+    "version": "1.1.28build2",
+    "file": "libpaper1_1.1.28build2_amd64.deb",
+    "archive_path": "pool/main/libp/libpaper/libpaper1_1.1.28build2_amd64.deb",
+    "source_package": "libpaper",
+    "sha256": "87f6477af2906e138ffbfd0acc7a2d98717bfc33235ab6cf5648a477b7e92803",
+    "bytes": 13800
+  },
+  {
+    "package": "libpaper-utils",
+    "version": "1.1.28build2",
+    "file": "libpaper-utils_1.1.28build2_amd64.deb",
+    "archive_path": "pool/main/libp/libpaper/libpaper-utils_1.1.28build2_amd64.deb",
+    "source_package": "libpaper",
+    "sha256": "15917a0eaf67b11a2b16cccb86d8418862713e461fb8ea8cbcb6cb42d39c8b2d",
+    "bytes": 8674
+  },
+  {
+    "package": "libptexenc1",
+    "version": "2021.20210626.59705-1ubuntu0.3",
+    "file": "libptexenc1_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "archive_path": "pool/main/t/texlive-bin/libptexenc1_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "source_package": "texlive-bin",
+    "sha256": "5ae2d2d6b676547c302ac08ba210b70c0c0993522a0328ba50e86a8e18e30f0a",
+    "bytes": 39130
+  },
+  {
+    "package": "libsm6",
+    "version": "2:1.2.3-1build2",
+    "file": "libsm6_1.2.3-1build2_amd64.deb",
+    "archive_path": "pool/main/libs/libsm/libsm6_1.2.3-1build2_amd64.deb",
+    "source_package": "libsm",
+    "sha256": "e652e286a79d9e8e15189d79b290bdce20aca83651f3dfed1b9b7dc0bbf0702f",
+    "bytes": 16736
+  },
+  {
+    "package": "libsynctex2",
+    "version": "2021.20210626.59705-1ubuntu0.3",
+    "file": "libsynctex2_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "archive_path": "pool/main/t/texlive-bin/libsynctex2_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "source_package": "texlive-bin",
+    "sha256": "2f567eb793cf3b1404a6d30f2ca5cc088eb7b985b5cc27473bf32974c4b0a531",
+    "bytes": 55756
+  },
+  {
+    "package": "libteckit0",
+    "version": "2.5.11+ds1-1",
+    "file": "libteckit0_2.5.11+ds1-1_amd64.deb",
+    "archive_path": "pool/universe/t/teckit/libteckit0_2.5.11+ds1-1_amd64.deb",
+    "source_package": "teckit",
+    "sha256": "4bbbb7cfb6da43792d9c6b3892ffdcda246164ef95bb81891a6fb9452c5c0511",
+    "bytes": 421364
+  },
+  {
+    "package": "libtexlua53",
+    "version": "2021.20210626.59705-1ubuntu0.3",
+    "file": "libtexlua53_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "archive_path": "pool/main/t/texlive-bin/libtexlua53_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "source_package": "texlive-bin",
+    "sha256": "7679b22df83cb09808ee6d70bda5953ada70486db97ca6dfb2dba58a62240c91",
+    "bytes": 120266
+  },
+  {
+    "package": "libtexluajit2",
+    "version": "2021.20210626.59705-1ubuntu0.3",
+    "file": "libtexluajit2_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "archive_path": "pool/main/t/texlive-bin/libtexluajit2_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "source_package": "texlive-bin",
+    "sha256": "f0d869f1d0cb166758c7fccb37988fe9a1e1380217b5af06b47766e3ef2260df",
+    "bytes": 267404
+  },
+  {
+    "package": "libxt6",
+    "version": "1:1.2.1-1",
+    "file": "libxt6_1.2.1-1_amd64.deb",
+    "archive_path": "pool/main/libx/libxt/libxt6_1.2.1-1_amd64.deb",
+    "source_package": "libxt",
+    "sha256": "d2da572bc7200facc5683ccf349c8105fd5bd8d2c3755a299ee8569c71f6bdc1",
+    "bytes": 176536
+  },
+  {
+    "package": "libxmu6",
+    "version": "2:1.1.3-3",
+    "file": "libxmu6_1.1.3-3_amd64.deb",
+    "archive_path": "pool/main/libx/libxmu/libxmu6_1.1.3-3_amd64.deb",
+    "source_package": "libxmu",
+    "sha256": "4f820d1ce1171fc67f62172874b3380a45757222c96f8c60b154118893f2c46c",
+    "bytes": 49608
+  },
+  {
+    "package": "libxpm4",
+    "version": "1:3.5.12-1ubuntu0.22.04.4",
+    "file": "libxpm4_3.5.12-1ubuntu0.22.04.4_amd64.deb",
+    "archive_path": "pool/main/libx/libxpm/libxpm4_3.5.12-1ubuntu0.22.04.4_amd64.deb",
+    "source_package": "libxpm",
+    "sha256": "e11e67a5634be7ed437c82ac214f72dd6590c16e3043eec600dbea3ea7c7d5ac",
+    "bytes": 36462
+  },
+  {
+    "package": "libxaw7",
+    "version": "2:1.0.14-1",
+    "file": "libxaw7_1.0.14-1_amd64.deb",
+    "archive_path": "pool/main/libx/libxaw/libxaw7_1.0.14-1_amd64.deb",
+    "source_package": "libxaw",
+    "sha256": "b3cd73ad59824f72193194e984ff433eabc2e4618047ca91e9d66011b5e0b78c",
+    "bytes": 191190
+  },
+  {
+    "package": "libzzip-0-13",
+    "version": "0.13.72+dfsg.1-1.1",
+    "file": "libzzip-0-13_0.13.72+dfsg.1-1.1_amd64.deb",
+    "archive_path": "pool/universe/z/zziplib/libzzip-0-13_0.13.72+dfsg.1-1.1_amd64.deb",
+    "source_package": "zziplib",
+    "sha256": "1b3d60ea09f34901b7b146efc7bc32758c85cc40f13c2fe3c82d4da9ec23a606",
+    "bytes": 26964
+  },
+  {
+    "package": "preview-latex-style",
+    "version": "12.2-1ubuntu1",
+    "file": "preview-latex-style_12.2-1ubuntu1_all.deb",
+    "archive_path": "pool/universe/a/auctex/preview-latex-style_12.2-1ubuntu1_all.deb",
+    "source_package": "auctex",
+    "sha256": "8fb9bf151bf7140bab35333b726f67a54f9340eb39127ce715225acb1f2f46c6",
+    "bytes": 184544
+  },
+  {
+    "package": "t1utils",
+    "version": "1.41-4build2",
+    "file": "t1utils_1.41-4build2_amd64.deb",
+    "archive_path": "pool/main/t/t1utils/t1utils_1.41-4build2_amd64.deb",
+    "source_package": "t1utils",
+    "sha256": "ef9d1e3ab019e9ec10100dfb243cebab0b8d36439a209c3de23acd725c2c672b",
+    "bytes": 61262
+  },
+  {
+    "package": "texlive-binaries",
+    "version": "2021.20210626.59705-1ubuntu0.3",
+    "file": "texlive-binaries_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "archive_path": "pool/universe/t/texlive-bin/texlive-binaries_2021.20210626.59705-1ubuntu0.3_amd64.deb",
+    "source_package": "texlive-bin",
+    "sha256": "39624137d517bdc9ad2d61d2f8e2d926ccc6b1d638930243c5bc2be72821f3e2",
+    "bytes": 9861036
+  },
+  {
+    "package": "xdg-utils",
+    "version": "1.1.3-4.1ubuntu3~22.04.1",
+    "file": "xdg-utils_1.1.3-4.1ubuntu3~22.04.1_all.deb",
+    "archive_path": "pool/main/x/xdg-utils/xdg-utils_1.1.3-4.1ubuntu3~22.04.1_all.deb",
+    "source_package": "xdg-utils",
+    "sha256": "ee4139344b50386d95d925b389713096538fe90ff33637ef6631c4566c4d0985",
+    "bytes": 61938
+  },
+  {
+    "package": "texlive-base",
+    "version": "2021.20220204-1",
+    "file": "texlive-base_2021.20220204-1_all.deb",
+    "archive_path": "pool/universe/t/texlive-base/texlive-base_2021.20220204-1_all.deb",
+    "source_package": "texlive-base",
+    "sha256": "a064786a94bc33121f8c4d8cca17cace6891d7cc4aa22966f4dc3a67aa14f8b3",
+    "bytes": 21023012
+  },
+  {
+    "package": "texlive-fonts-recommended",
+    "version": "2021.20220204-1",
+    "file": "texlive-fonts-recommended_2021.20220204-1_all.deb",
+    "archive_path": "pool/universe/t/texlive-base/texlive-fonts-recommended_2021.20220204-1_all.deb",
+    "source_package": "texlive-base",
+    "sha256": "76c7e04501ceb777a6257745f1b8f5261d06e10e5ea9ef9b24856b582fa35fc7",
+    "bytes": 4972456
+  },
+  {
+    "package": "texlive-lang-greek",
+    "version": "2021.20220204-1",
+    "file": "texlive-lang-greek_2021.20220204-1_all.deb",
+    "archive_path": "pool/universe/t/texlive-lang/texlive-lang-greek_2021.20220204-1_all.deb",
+    "source_package": "texlive-lang",
+    "sha256": "8845dc2054268bbea7e9ea6b3184c02f8ec3414d21883bec130be21547d5305d",
+    "bytes": 77774784
+  },
+  {
+    "package": "texlive-latex-base",
+    "version": "2021.20220204-1",
+    "file": "texlive-latex-base_2021.20220204-1_all.deb",
+    "archive_path": "pool/universe/t/texlive-base/texlive-latex-base_2021.20220204-1_all.deb",
+    "source_package": "texlive-base",
+    "sha256": "61525aa0134db1e3f8c44c30ca67c306a637feaed64b1cbcf41527cb7d05c517",
+    "bytes": 1128292
+  },
+  {
+    "package": "libfontbox-java",
+    "version": "1:1.8.16-2",
+    "file": "libfontbox-java_1.8.16-2_all.deb",
+    "archive_path": "pool/universe/libp/libpdfbox-java/libfontbox-java_1.8.16-2_all.deb",
+    "source_package": "libpdfbox-java",
+    "sha256": "82305f91978694557ee44466af2a813e3d896d664f2051d0ca42d7a5d1585cbe",
+    "bytes": 207428
+  },
+  {
+    "package": "libpdfbox-java",
+    "version": "1:1.8.16-2",
+    "file": "libpdfbox-java_1.8.16-2_all.deb",
+    "archive_path": "pool/universe/libp/libpdfbox-java/libpdfbox-java_1.8.16-2_all.deb",
+    "source_package": "libpdfbox-java",
+    "sha256": "209334fb1a45ebe14c88e8dfab096e41fc3330192e0f33aa804207a560575a8c",
+    "bytes": 5199344
+  },
+  {
+    "package": "texlive-latex-recommended",
+    "version": "2021.20220204-1",
+    "file": "texlive-latex-recommended_2021.20220204-1_all.deb",
+    "archive_path": "pool/universe/t/texlive-base/texlive-latex-recommended_2021.20220204-1_all.deb",
+    "source_package": "texlive-base",
+    "sha256": "a0221f81d3abe8dbfea783f14869c433a3ad3fefa1cdc7525be34cb13cf4da03",
+    "bytes": 14396532
+  },
+  {
+    "package": "texlive-pictures",
+    "version": "2021.20220204-1",
+    "file": "texlive-pictures_2021.20220204-1_all.deb",
+    "archive_path": "pool/universe/t/texlive-base/texlive-pictures_2021.20220204-1_all.deb",
+    "source_package": "texlive-base",
+    "sha256": "c786c3e8f210a2179107ae467528782920fb504572cbae5ea5d5bc6ade0b1e52",
+    "bytes": 8720276
+  },
+  {
+    "package": "texlive-latex-extra",
+    "version": "2021.20220204-1",
+    "file": "texlive-latex-extra_2021.20220204-1_all.deb",
+    "archive_path": "pool/universe/t/texlive-extra/texlive-latex-extra_2021.20220204-1_all.deb",
+    "source_package": "texlive-extra",
+    "sha256": "d0436f2a183211918f6b575a2c00913880cb0ab3d9278f19e37d8c76054b0772",
+    "bytes": 13871540
+  },
+  {
+    "package": "texlive-science",
+    "version": "2021.20220204-1",
+    "file": "texlive-science_2021.20220204-1_all.deb",
+    "archive_path": "pool/universe/t/texlive-extra/texlive-science_2021.20220204-1_all.deb",
+    "source_package": "texlive-extra",
+    "sha256": "656b59321821e55bc4c4a8390911aeeed76bfbc842c195cec5709dfa036a4a89",
+    "bytes": 3619124
+  }
+]
