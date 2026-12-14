@@ -17,7 +17,7 @@ import win32event
 import win32job
 import win32process
 import pywintypes
-from security import database_file, private_name, redact
+from security import private_name, redact
 
 
 OUTPUT_LIMIT = 24_000
@@ -64,7 +64,6 @@ class ProjectShell:
     script: str
     read_only: bool
     name: str = "项目终端"
-    kronos: bool = False
     timeout: int = 55
 
     def preview(self):
@@ -72,10 +71,9 @@ class ProjectShell:
 
 
 class CommandQueue:
-    def __init__(self, folder, emit, file_permission="ask", kronos=False, audit=None):
+    def __init__(self, folder, emit, file_permission="ask", audit=None):
         self.folder = folder
         self.file_permission = file_permission
-        self.kronos = kronos
         self.audit = audit
         self.emit = emit
         self.requests = {}
@@ -90,16 +88,7 @@ class CommandQueue:
             if self.stopped.is_set() or self.file_permission == "read":
                 raise ValueError("The project terminal is unavailable.")
             basic_read = self.file_permission == "smart" and script in SAFE_READ_COMMANDS
-            if self.kronos and script not in SAFE_READ_COMMANDS:
-                raise ValueError("Kronos uses fixed read-only checks and isolated test presets.")
-            return self.enqueue(ProjectShell(script, basic_read or self.kronos, kronos=self.kronos),
-                                self.file_permission == "full" or basic_read)
-
-    def request_test(self, command_id, script):
-        with self.lock:
-            if self.stopped.is_set() or self.file_permission == "read" or not self.kronos:
-                raise ValueError("Kronos testing is unavailable in this workspace.")
-            return self.enqueue(ProjectShell(script, True, command_id, True, timeout=235), False)
+            return self.enqueue(ProjectShell(script, basic_read), self.file_permission == "full" or basic_read)
 
     def enqueue(self, command, automatic):
         cutoff = time.monotonic() - 900
@@ -179,7 +168,7 @@ def sandbox_command(folder, shell):
         raise ValueError("The bundled sandbox failed its integrity check.")
     if app_folder.resolve().is_relative_to(folder) or folder.is_relative_to(app_folder.resolve()):
         raise ValueError("Choose a project outside the bridge installation folder.")
-    masks = check_project_links(folder, kronos=shell.kronos)
+    masks = check_project_links(folder)
     args = (
         "-d", DISTRO, "--user", "root", "--exec", "/usr/bin/timeout", "--signal=KILL", f"{shell.timeout}s",
         wsl_path(helper), "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
@@ -203,7 +192,7 @@ def sandbox_command(folder, shell):
     return command
 
 
-def check_project_links(folder, kronos=False):
+def check_project_links(folder):
     def failed(error):
         raise error
 
@@ -212,9 +201,7 @@ def check_project_links(folder, kronos=False):
         for entry in (*folders, *files):
             path = Path(directory) / entry
             info = path.lstat()
-            masked = private_name(entry) or (kronos and (
-                database_file(path) or entry.casefold() == "config.json"
-            ))
+            masked = private_name(entry)
             reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             if not reparse and masked:
                 destination = "/workspace/" + path.relative_to(folder).as_posix()

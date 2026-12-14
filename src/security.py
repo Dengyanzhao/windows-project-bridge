@@ -6,7 +6,6 @@ from pathlib import Path
 PRIVATE_NAMES = {
     ".git", ".svn", ".hg", ".ssh", ".aws", ".azure", ".gnupg", ".kube",
     ".venv", "venv", ".codex", ".npmrc", ".pypirc", ".netrc", ".git-credentials",
-    "ai-providers.json", "secret-backups", "hf-cache", "upgrade-backups",
 }
 PRIVATE_PATTERNS = (
     ".env*", "*.pem", "*.key", "*.p12", "*.pfx", "*.dpapi", "id_rsa*", "id_ed25519*",

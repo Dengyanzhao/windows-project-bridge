@@ -195,7 +195,11 @@ def verify(folder, remote, edits, external=None):
                         clientInfo={"name": "Windows smoke test", "version": "1.0"})
             assert hello["protocolVersion"] == "2025-11-25"
             names = {t["name"] for t in rpc("tools/list")["tools"]}
-            assert {"list_files", "read_file", "search_text"} <= names
+            assert names == {
+                "current_workspace", "list_files", "read_file", "search_text",
+                "propose_edit", "edit_status", "preview_edit", "create_backup",
+                "run_project_command", "project_command_status",
+            }
 
             def tool(name, **arguments):
                 response = rpc("tools/call", name=name, arguments=arguments)
@@ -212,6 +216,8 @@ def verify(folder, remote, edits, external=None):
             assert paths == {"hello.txt"}, paths
             read = tool("read_file", path="hello.txt")["structuredContent"]
             assert read["content"] == "测试文件\n"
+            preview = tool("preview_edit", path="hello.txt", proposed_content="Updated\n")["structuredContent"]
+            assert preview["sha256"] == read["sha256"] and "+Updated" in preview["diff"]
             assert tool("search_text", query="测试")["structuredContent"]["matches"][0]["path"] == "hello.txt"
             for blocked in ["../outside.txt", ".env", "C:/Windows/win.ini", "hello.txt:secret",
                             "junction/outside.txt", "hardlink.txt", "CON", "hello.txt."]:

@@ -5,7 +5,7 @@ import secrets
 import time
 from functools import wraps
 from html import escape
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import pywintypes
@@ -20,7 +20,6 @@ from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl, Field
 from starlette.responses import HTMLResponse, JSONResponse
 
-import kronos
 from security import redact, redact_result
 
 
@@ -271,7 +270,7 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
             raise ValueError("Workspace access is closed.")
         return {"name": project.root.name, "workspace_id": project.workspace_id,
                 "allow_edits": project.allow_edits, "file_permission": project.file_permission,
-                "profile": "kronos-paper" if project.kronos else "general",
+                "profile": "general",
                 "terminal": "Ubuntu Bash, mounted project at /workspace, offline"}
 
     @tool(READ)
@@ -316,70 +315,18 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
         return current_project().commands.status(request_id)
 
     @tool(READ)
-    def kronos_health() -> dict[str, Any]:
-        """Check the Kronos paper configuration and fixed local web endpoint."""
-        return kronos.health(current_project())
-
-    @tool(READ)
-    def kronos_project_info() -> dict[str, Any]:
-        """Get Kronos version literals and database file metadata."""
-        return kronos.project_info(current_project())
-
-    @tool(READ)
-    def kronos_service_status() -> dict[str, Any]:
-        """Read the status of the fixed Kronos Windows tasks and project processes."""
-        return kronos.service_status(current_project())
-
-    @tool(READ)
-    def kronos_account_audit() -> dict[str, Any]:
-        """Count rows in recognized paper-account tables without exporting account records."""
-        return kronos.account_audit(current_project())
-
-    @tool(READ)
-    def kronos_list_jobs(limit: Annotated[int, Field(ge=1, le=50)] = 20) -> dict[str, Any]:
-        """Read status and timestamps for recent Kronos jobs."""
-        return kronos.list_jobs(current_project(), limit)
-
-    @tool(READ)
-    def kronos_job_detail(job_id: Annotated[str, Field(pattern=r"^[a-fA-F0-9]{32}$")]) -> dict[str, Any]:
-        """Read a specific Kronos job and its event metadata."""
-        return kronos.job_detail(current_project(), job_id)
-
-    @tool(READ)
-    def kronos_read_logs(
-        target: Literal["worker", "agent", "web", "backup"],
-        tail_lines: Annotated[int, Field(ge=1, le=500)] = 100,
-    ) -> dict[str, Any]:
-        """Read a redacted, bounded tail of a known Kronos log."""
-        return kronos.logs(current_project(), target, tail_lines)
-
-    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
-    def kronos_run_tests(
-        workspace_id: str, command_id: Literal["unit_tests", "agent_tests", "market_data_tests", "v093_tests"],
-    ) -> dict[str, Any]:
-        """Queue a fixed Kronos test suite for local approval in the offline, read-only WSL sandbox."""
-        return kronos.run_tests(workspace(workspace_id), command_id)
-
-    @tool(READ)
-    def kronos_compile(paths: Annotated[list[str], Field(min_length=1, max_length=25)]) -> dict[str, Any]:
-        """Check Python syntax without importing project modules or writing bytecode."""
-        return kronos.compile_files(current_project(), paths)
-
-    @tool(READ)
-    def kronos_get_diff(
+    def preview_edit(
         path: str, proposed_content: Annotated[str, Field(max_length=131072)],
     ) -> dict[str, Any]:
-        """Preview a proposed Kronos text edit without writing it."""
-        project = current_project()
-        kronos.require_kronos(project)
-        return project.preview_edit(path, proposed_content)
+        """Preview a proposed text edit without writing it."""
+        return perform(current_project().preview_edit, path, proposed_content)
 
     @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
-    def kronos_create_backup(
+    def create_backup(
         workspace_id: str, tag: str, paths: Annotated[list[str], Field(min_length=1, max_length=10)],
     ) -> dict[str, Any]:
-        """Copy eligible Kronos text files to the bridge's local backup directory."""
-        return workspace(workspace_id).create_backup(tag, paths)
+        """Copy eligible project text files to the bridge's local backup directory."""
+        return perform(workspace(workspace_id).create_backup, tag, paths)
 
     @server.custom_route("/pair/{ticket}", methods=["GET", "POST"])
     async def pair(request):

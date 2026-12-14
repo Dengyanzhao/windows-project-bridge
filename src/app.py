@@ -61,7 +61,7 @@ class Session:
             raise ValueError("请选择与桥接软件和设置目录分开的项目文件夹。")
         if self.settings_dir:
             project.audit = Audit(self.settings_dir / "logs", project.workspace_id, self.emit)
-        project.commands = CommandQueue(project.root, self.emit, project.file_permission, project.kronos, project.audit)
+        project.commands = CommandQueue(project.root, self.emit, project.file_permission, audit=project.audit)
         return project
 
     def switch(self, directory, file_permission):
@@ -243,7 +243,7 @@ class Window:
         self.pending = []
         self.oauth_log = []
         self.permission_tiles = {}
-        root.title("Windows 项目桥接 v2.3.0")
+        root.title("Windows 项目桥接 v2.3.1")
         root.geometry("1080x730")
         root.minsize(880, 680)
         root.configure(bg="#eef3f0")
@@ -413,7 +413,7 @@ class Window:
             return
         if new_key == "full" and not messagebox.askokcancel(
             "完全允许访问项目文件夹",
-            "Gemini 可以直接操作普通项目文件。受保护路径仍隔离，Kronos 的文件写入仍需本机审批。"
+            "Gemini 可以直接操作普通项目文件。受保护路径仍隔离。"
             "\n确定启用这个权限吗？",
             parent=self.root,
         ):

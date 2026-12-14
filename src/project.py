@@ -80,10 +80,6 @@ class Project:
         self.workspace_id = secrets.token_urlsafe(18)
         self.backup_root = backup_root
         self.audit = None
-        self.kronos = self.root.name.casefold() == "kronosquantai" or (
-            (self.root / "quant" / "engine.py").is_file()
-            and (self.root / "quant" / "agent_core.py").is_file()
-        )
         self.emit = emit
         self.lock = threading.RLock()
         self.active = True
@@ -143,8 +139,6 @@ class Project:
     def load(self, relative):
         if database_file(relative):
             raise ValueError("Use a dedicated read-only database tool.")
-        if self.kronos and Path(relative).name.casefold() == "config.json":
-            raise ValueError("Use the Kronos health tool for trading configuration status.")
         with self.path(relative).open("rb") as stream:
             check_entry(os.fstat(stream.fileno()), file_only=True)
             content = stream.read(MAX_BYTES + 1)
@@ -199,25 +193,13 @@ class Project:
             raise ValueError("Choose a text file.")
         if database_file(target):
             raise ValueError("Database files and journals cannot be edited.")
-        protected_config = self.kronos and target.name.casefold() == "config.json"
-        if protected_config and target != self.root / "config.json":
-            raise ValueError("Nested Kronos configuration cannot be edited.")
-        if target.exists() and protected_config:
-            with target.open("rb") as stream:
-                check_entry(os.fstat(stream.fileno()), file_only=True)
-                before = stream.read(MAX_BYTES + 1)
-            if len(before) > MAX_BYTES:
-                raise ValueError("The config file is too large.")
-        else:
-            before = self.load(path) if target.exists() else None
+        before = self.load(path) if target.exists() else None
         old = (before or b"").decode("utf-8-sig")
         digest = hashlib.sha256(before).hexdigest() if before is not None else ""
         if expected_sha256 is not None and digest != expected_sha256:
             raise ValueError("File changed or already exists. Read it again.")
         if redact(old) != old or redact(content) != content or REDACTED in content:
             raise ValueError("This edit contains protected or redacted credential values.")
-        if protected_config:
-            validate_paper_config(content)
         after = content.encode("utf-8")
         if before and before.startswith(b"\xef\xbb\xbf"):
             after = b"\xef\xbb\xbf" + after
@@ -244,7 +226,7 @@ class Project:
                 return {"status": "unchanged"}
             relative = target.relative_to(self.root)
             changed_lines = sum(line.startswith(("+", "-")) for line in delta[2:])
-            if not self.kronos and (self.file_permission == "full" or (
+            if self.file_permission == "full" or (
                 self.file_permission == "smart"
                 and before is not None
                 and all(not part.startswith(".") for part in relative.parts)
@@ -253,7 +235,7 @@ class Project:
                             for pattern in REVIEW_DOCUMENT_NAMES)
                 and not content.isspace() and bool(content)
                 and 1 <= changed_lines <= AUTO_APPROVAL_MAX_LINES
-            )):
+            ):
                 result = self.apply_edit(path, before, after)
                 if result == "applied":
                     self.emit("log", f"自动写入  {path}")
@@ -338,24 +320,11 @@ class Project:
         return {"id": backup_id, "sha256": digest}
 
     def create_backup(self, tag, paths):
-        if not self.kronos or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", tag):
-            raise ValueError("Choose a Kronos project and a valid backup tag.")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", tag):
+            raise ValueError("Choose a valid backup tag.")
         with self.lock:
             files = [(self.path(path).relative_to(self.root).as_posix(), self.load(path)) for path in paths]
             if any(redact(data.decode("utf-8-sig")) != data.decode("utf-8-sig") for _, data in files):
                 raise ValueError("Credential-bearing files are not eligible for manual backup.")
             return {"backups": [self.save_backup(path, data, f"{tag}-{secrets.token_hex(8)}")
                                 for path, data in files]}
-
-
-def validate_paper_config(content):
-    def no_duplicates(pairs):
-        config = dict(pairs)
-        if len(config) != len(pairs):
-            raise ValueError("Duplicate JSON settings are not supported.")
-        return config
-
-    config = json.loads(content, object_pairs_hook=no_duplicates)
-    if not isinstance(config, dict) or config.get("live_trading") is not False or config.get("mode") != "paper":
-        raise ValueError("Kronos configuration must keep live_trading=false and mode=paper.")
-    return config
