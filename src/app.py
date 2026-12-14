@@ -23,6 +23,7 @@ from server import build_app
 from commands import CommandQueue
 from storage import OAuthStore, Settings, data_directory
 from audit import Audit
+from workspace_tools import refresh_workspace_config
 
 
 GEMINI_URL = "https://gemini.google.com/"
@@ -60,9 +61,11 @@ class Session:
         ):
             raise ValueError("请选择与桥接软件和设置目录分开的项目文件夹。")
         if self.settings_dir:
+            project.settings_dir = self.settings_dir
             project.audit = Audit(self.settings_dir / "logs", project.workspace_id, self.emit)
             data = Settings(self.settings_dir).data
             project.probe_urls = tuple(data.get("probes", {}).get(str(project.root).casefold(), []))
+            refresh_workspace_config(project)
         project.commands = CommandQueue(project.root, self.emit, project.file_permission, audit=project.audit)
         return project
 
@@ -245,7 +248,7 @@ class Window:
         self.pending = []
         self.oauth_log = []
         self.permission_tiles = {}
-        root.title("Windows 项目桥接 v2.4.1")
+        root.title("Windows 项目桥接 v2.5.0")
         root.geometry("1080x730")
         root.minsize(880, 680)
         root.configure(bg="#eef3f0")

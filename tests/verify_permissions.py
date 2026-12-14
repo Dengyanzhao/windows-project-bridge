@@ -5,7 +5,7 @@ import time
 import json
 import sqlite3
 from types import SimpleNamespace
-from workspace_tools import detect, sqlite_query, read_tail
+from workspace_tools import control_service, detect, list_services, read_tail, sqlite_query
 from pathlib import Path
 
 from commands import CommandQueue, build_clean_env, decode_bytes, has_escaping_link
@@ -222,10 +222,82 @@ def verify_native_presets(parent):
             assert has_escaping_link(root)
             blocked = result(queue, queue.request_native("unit_tests", spec["exe"], spec["args"], display=spec["command"]))
             assert blocked["status"] == "failed" and "escaping" in blocked["output"], blocked
+            (root / "escape-dir").rmdir()
+            assert not has_escaping_link(root)
+
+        # Bridge-side workspace-configs.json: custom_presets + managed_tasks + allowed_probe_urls
+        settings_dir = parent / "bridge-settings"
+        settings_dir.mkdir()
+        (settings_dir / "workspace-configs.json").write_text(json.dumps({
+            "workspace": str(root),
+            "allowed_probe_urls": ["http://127.0.0.1:8000"],
+            "managed_tasks": {
+                "BridgeTestNonexistentTask": {"actions": ["start", "restart"], "match_cmdline": "quant.agent_core"},
+                "BridgeTestStartOnly": {"actions": ["start"], "match_cmdline": "quant.worker"},
+            },
+            "custom_presets": {
+                "quick_echo": {
+                    "exe": ".venv\\Scripts\\python.exe",
+                    "args": ["-B", "-c", "print('CUSTOM_PRESET_OK')"],
+                    "approval": False,
+                },
+                "needs_approval": {
+                    "exe": ".venv\\Scripts\\python.exe",
+                    "args": ["-B", "-c", "print('APPROVED_CUSTOM_OK')"],
+                    "approval": True,
+                },
+            },
+        }), encoding="utf-8")
+
+        project.settings_dir = settings_dir
+        project.commands = CommandQueue(root, lambda *_: None, "full")
+        _, merged_presets = detect(project)
+        assert "quick_echo" in merged_presets and merged_presets["quick_echo"]["approval"] is False
+        assert "needs_approval" in merged_presets and merged_presets["needs_approval"]["approval"] is True
+        assert "http://127.0.0.1:8000" in project.probe_urls
+
+        # approval=False runs automatically
+        auto_spec = merged_presets["quick_echo"]
+        auto_job = project.commands.request_native(
+            "quick_echo", auto_spec["exe"], auto_spec["args"],
+            display=auto_spec["command"], automatic=not auto_spec["approval"],
+        )
+        auto_done = result(project.commands, auto_job)
+        assert auto_done["exit_code"] == 0 and "CUSTOM_PRESET_OK" in auto_done["output"], auto_done
+
+        # approval=True forces pending even in "full" mode
+        gated_spec = merged_presets["needs_approval"]
+        gated_job = project.commands.request_native(
+            "needs_approval", gated_spec["exe"], gated_spec["args"],
+            display=gated_spec["command"], automatic=not gated_spec["approval"],
+        )
+        assert gated_job["status"] == "pending", gated_job
+        assert project.commands.decide(gated_job["request_id"], True) == "running"
+        gated_done = result(project.commands, gated_job)
+        assert gated_done["exit_code"] == 0 and "APPROVED_CUSTOM_OK" in gated_done["output"], gated_done
+
+        # list_services returns allowlisted entries (structured error for nonexistent task)
+        svc_list = list_services(project)
+        assert len(svc_list["services"]) == 2
+        assert svc_list["services"][0]["name"] == "BridgeTestNonexistentTask"
+
+        # control_service rejects unknown service and disallowed action
+        for bad_name, bad_action in [("UnknownTask", "start"), ("BridgeTestStartOnly", "restart")]:
+            try:
+                control_service(project, bad_name, bad_action)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"Expected ValueError for {(bad_name, bad_action)}")
+
+        # control_service ALWAYS requires approval (pending even in "full" mode)
+        svc_job = control_service(project, "BridgeTestNonexistentTask", "restart")
+        assert svc_job["status"] == "pending", svc_job
+        assert project.commands.decide(svc_job["request_id"], False) == "rejected"
     finally:
         os.environ.pop("TEST_BRIDGE_API_KEY", None)
         os.environ.pop("TEST_BRIDGE_AUTH_TOKEN", None)
-    print("PASS: native .venv presets, env sanitization, UTF-16LE decode, and escaping symlink guard")
+    print("PASS: native .venv presets, custom_presets, managed services, env sanitization, UTF-16LE decode, and escaping symlink guard")
 
 
 with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent, ignore_cleanup_errors=True) as directory:

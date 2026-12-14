@@ -200,6 +200,7 @@ def verify(folder, remote, edits, external=None):
                 "propose_edit", "edit_status", "preview_edit", "create_backup",
                 "run_project_command", "project_command_status",
                 "glob_files", "read_tail", "patch_file", "manage_file", "list_presets", "run_preset",
+                "list_services", "control_service",
                 "sqlite_query_ro", "host_status", "local_http_probe",
             }
 
@@ -224,6 +225,9 @@ def verify(folder, remote, edits, external=None):
             assert tool("read_tail", path="hello.txt")["structuredContent"]["lines"] == ["测试文件"]
             assert tool("host_status")["structuredContent"]["logical_cpus"] > 0
             assert tool("local_http_probe", url="http://127.0.0.1:8000/")["isError"]
+            assert tool("list_services")["structuredContent"] == {"services": []}
+            assert rpc("tools/call", name="control_service",
+                       arguments={"workspace_id": workspace_id, "name": "NotAllowed", "action": "start"})["isError"]
             patch = tool("patch_file", workspace_id=workspace_id, path="hello.txt", expected_sha256=read["sha256"],
                          edits=[{"old_text": "测试", "new_text": "修改"}], preview_only=True)
             assert "修改文件" in patch["structuredContent"]["diff"], patch

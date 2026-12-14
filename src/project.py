@@ -87,6 +87,9 @@ class Project:
         self.active = True
         self.edits = {}
         self.probe_urls = ()
+        self.managed_tasks = {}
+        self.custom_presets = {}
+        self.settings_dir = None
 
     def stop(self):
         with self.lock:

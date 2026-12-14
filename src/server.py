@@ -305,7 +305,7 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
 
     @tool(READ)
     def list_presets() -> dict[str, Any]:
-        """Detect languages, project files and available native (.venv) or offline WSL build/test presets."""
+        """Detect languages, project files and available native (.venv), bridge-configured custom, or offline WSL presets."""
         project = current_project()
         info, commands = features.detect(project)
         return {**info, "presets": [
@@ -313,14 +313,14 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
                 "id": name,
                 "command": spec["command"],
                 "runner": spec["runner"],
-                "approval": project.file_permission != "full",
+                "approval": spec["approval"],
             }
             for name, spec in commands.items()
         ]}
 
     @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
     def run_preset(workspace_id: str, preset_id: str) -> dict[str, Any]:
-        """Run a detected preset (native .venv allowlist or WSL sandbox). Poll project_command_status with the request_id."""
+        """Run a detected or bridge-configured preset. Poll project_command_status with the request_id."""
         project = workspace(workspace_id)
         _, commands = features.detect(project)
         if preset_id not in commands:
@@ -329,8 +329,22 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
         if spec.get("runner") == "native":
             return project.commands.request_native(
                 preset_id, spec["exe"], spec["args"], display=spec["command"],
+                timeout=spec.get("timeout", 240), automatic=not spec["approval"],
+                allow_external_exe=spec.get("allow_external_exe", False),
             )
         return project.commands.request_shell(spec["command"])
+
+    @tool(READ)
+    def list_services() -> dict[str, Any]:
+        """Read-only status of Windows Scheduled Tasks allowlisted in the bridge configuration for this workspace."""
+        return perform(features.list_services, current_project())
+
+    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
+    def control_service(
+        workspace_id: str, name: str, action: Literal["start", "stop", "restart"],
+    ) -> dict[str, Any]:
+        """Start, stop, or restart an allowlisted Windows Scheduled Task. Always requires local owner approval; poll project_command_status."""
+        return perform(features.control_service, workspace(workspace_id), name, action)
 
     @tool(READ)
     def sqlite_query_ro(path: str, sql: Annotated[str, Field(min_length=1, max_length=4096)],

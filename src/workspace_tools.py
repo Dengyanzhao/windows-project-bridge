@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import subprocess
 import time
 from collections import deque
 from contextlib import closing
@@ -15,7 +16,9 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from commands import run_powershell
 from security import SECRET_FIELD, REDACTED, database_file, redact
+from storage import load_workspace_config
 
 
 def matches(pattern, relative):
@@ -86,9 +89,22 @@ def _venv_has_pytest(root):
     return False
 
 
+def refresh_workspace_config(project):
+    if getattr(project, "settings_dir", None):
+        cfg = load_workspace_config(project.settings_dir, project.root)
+        if cfg is not None:
+            project.managed_tasks = cfg["managed_tasks"]
+            project.custom_presets = cfg["custom_presets"]
+            if cfg["allowed_probe_urls"]:
+                combined = list(dict.fromkeys([*project.probe_urls, *cfg["allowed_probe_urls"]]))
+                project.probe_urls = tuple(combined)
+
+
 def detect(project):
+    refresh_workspace_config(project)
     types = set()
     presets = {}
+    default_approval = project.file_permission != "full"
     root = project.path(".")
     top = {item.name.casefold() for item in root.iterdir()}
     if ".git" in top:
@@ -103,12 +119,12 @@ def detect(project):
             if isinstance(scripts, dict):
                 for name in ("test", "build", "lint"):
                     if name in scripts:
-                        presets["npm_" + name] = {"command": "npm run " + name, "runner": "wsl"}
+                        presets["npm_" + name] = {"command": "npm run " + name, "runner": "wsl", "approval": default_approval}
         except (OSError, ValueError):
             pass
     if "cmakelists.txt" in top:
         types.add("CMake")
-        presets["cmake_build"] = {"command": "cmake -S . -B build && cmake --build build", "runner": "wsl"}
+        presets["cmake_build"] = {"command": "cmake -S . -B build && cmake --build build", "runner": "wsl", "approval": default_approval}
     files = glob_files(project, "**/*", ".", 300)
     for entry in files["files"]:
         path = Path(entry["path"])
@@ -131,6 +147,7 @@ def detect(project):
                         + shlex.quote("./" + path.name)
                     ),
                     "runner": "wsl",
+                    "approval": default_approval,
                 }
     py = find_project_python(root)
     if py is not None:
@@ -142,6 +159,7 @@ def detect(project):
                 "args": ("-B", "-m", "unittest", "discover", "-s", "tests", "-v"),
                 "command": f"{rel_py} -B -m unittest discover -s tests -v",
                 "runner": "native",
+                "approval": default_approval,
             }
         if _venv_has_pytest(root):
             presets["pytest"] = {
@@ -149,10 +167,40 @@ def detect(project):
                 "args": ("-B", "-m", "pytest", "-q"),
                 "command": f"{rel_py} -B -m pytest -q",
                 "runner": "native",
+                "approval": default_approval,
             }
     elif "Python" in types and "tests" in top:
-        presets["unit_tests"] = {"command": "python3 -B -m unittest discover -s tests -v", "runner": "wsl"}
-        presets["pytest"] = {"command": "python3 -B -m pytest -q", "runner": "wsl"}
+        presets["unit_tests"] = {"command": "python3 -B -m unittest discover -s tests -v", "runner": "wsl", "approval": default_approval}
+        presets["pytest"] = {"command": "python3 -B -m pytest -q", "runner": "wsl", "approval": default_approval}
+
+    for preset_id, spec in (project.custom_presets or {}).items():
+        raw_exe = Path(spec["exe"])
+        if raw_exe.is_absolute():
+            exe_path = raw_exe
+            allow_external = True
+            display_exe = str(raw_exe)
+        else:
+            exe_path = root / raw_exe
+            allow_external = False
+            if root not in exe_path.absolute().parents:
+                continue
+            display_exe = spec["exe"]
+        if not exe_path.is_file():
+            continue
+        approval = spec.get("approval")
+        if approval is None:
+            approval = default_approval
+        args = tuple(spec.get("args", ()))
+        presets[preset_id] = {
+            "exe": str(exe_path),
+            "args": args,
+            "command": subprocess.list2cmdline([display_exe, *args]),
+            "runner": "native",
+            "approval": bool(approval),
+            "timeout": int(spec.get("timeout", 240)),
+            "allow_external_exe": allow_external,
+            "source": "custom",
+        }
     return {"types": sorted(types), "venv_present": py is not None or ".venv" in top,
             "scan_truncated": files["truncated"]}, presets
 
@@ -250,7 +298,54 @@ def host_status(project):
             "memory_available_mib": memory[2] // 2**20, "logical_cpus": os.cpu_count()}
 
 
+def list_services(project):
+    refresh_workspace_config(project)
+    tasks = project.managed_tasks or {}
+    results = []
+    for task_name, spec in tasks.items():
+        safe_name = task_name.replace("'", "''")
+        ps = (
+            f"$t = Get-ScheduledTask -TaskName '{safe_name}' -ErrorAction Stop; "
+            f"$i = Get-ScheduledTaskInfo -TaskName '{safe_name}'; "
+            "[pscustomobject]@{"
+            "name=$t.TaskName; "
+            "state=$t.State.ToString(); "
+            "last_run=if($i.LastRunTime -and $i.LastRunTime.Year -gt 1900){$i.LastRunTime.ToString('o')}else{$null}; "
+            "last_result=$i.LastTaskResult; "
+            "next_run=if($i.NextRunTime -and $i.NextRunTime.Year -gt 1900){$i.NextRunTime.ToString('o')}else{$null}"
+            "} | ConvertTo-Json -Compress"
+        )
+        try:
+            code, out = run_powershell(ps, timeout=20)
+        except subprocess.TimeoutExpired:
+            results.append({"name": task_name, "actions": list(spec.get("actions", ())), "error": "Query timed out"})
+            continue
+        if code == 0 and out:
+            try:
+                parsed = json.loads(out.splitlines()[-1])
+                parsed["actions"] = list(spec.get("actions", ()))
+                results.append(parsed)
+                continue
+            except ValueError:
+                pass
+        results.append({"name": task_name, "actions": list(spec.get("actions", ())), "error": out or f"exit {code}"})
+    return {"services": results}
+
+
+def control_service(project, name, action):
+    refresh_workspace_config(project)
+    tasks = project.managed_tasks or {}
+    if name not in tasks:
+        raise ValueError("Service is not allowlisted for this workspace.")
+    trusted_name = next(key for key in tasks if key == name)
+    spec = tasks[trusted_name]
+    if action not in spec.get("actions", ()):
+        raise ValueError(f"Action '{action}' is not allowed for '{trusted_name}'.")
+    return project.commands.request_service(trusted_name, action, spec.get("match_cmdline", ""))
+
+
 def local_probe(project, url, method):
+    refresh_workspace_config(project)
     if url not in project.probe_urls:
         raise ValueError("This exact local URL has not been enabled in the Windows bridge.")
     uri = urlsplit(url)

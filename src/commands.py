@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import msvcrt
 import os
 import secrets
@@ -61,7 +62,7 @@ class Command:
 
 @dataclass
 class CommandRequest:
-    command: ProjectShell | NativePreset
+    command: ProjectShell | NativePreset | ServiceControl
     created: float
     state: str = "pending"
     output: str = ""
@@ -87,9 +88,23 @@ class NativePreset:
     display: str
     name: str = "项目预设"
     timeout: int = 240
+    allow_external_exe: bool = False
 
     def preview(self):
         return self.display or subprocess.list2cmdline([self.executable, *self.arguments])
+
+
+@dataclass(frozen=True)
+class ServiceControl:
+    task_name: str
+    action: str
+    match_cmdline: str = ""
+    name: str = "受管服务控制"
+    timeout: int = 45
+
+    def preview(self):
+        extra = f"\n清理匹配进程：{self.match_cmdline}" if self.match_cmdline and self.action in ("stop", "restart") else ""
+        return f"受管计划任务：{self.task_name}\n操作：{self.action}{extra}"
 
 
 class CommandQueue:
@@ -112,12 +127,27 @@ class CommandQueue:
             basic_read = self.file_permission == "smart" and script in SAFE_READ_COMMANDS
             return self.enqueue(ProjectShell(script, basic_read), self.file_permission == "full" or basic_read)
 
-    def request_native(self, name, executable, arguments, display="", timeout=240):
+    def request_native(self, name, executable, arguments, display="", timeout=240, automatic=None, allow_external_exe=False):
         with self.lock:
             if self.stopped.is_set() or self.file_permission == "read":
                 raise ValueError("The project terminal is unavailable.")
-            preset = NativePreset(executable, tuple(arguments), display, name=f"预设 {name}", timeout=timeout)
-            return self.enqueue(preset, self.file_permission == "full")
+            preset = NativePreset(
+                executable, tuple(arguments), display,
+                name=f"预设 {name}", timeout=timeout, allow_external_exe=allow_external_exe,
+            )
+            auto = (self.file_permission == "full") if automatic is None else bool(automatic)
+            return self.enqueue(preset, auto)
+
+    def request_service(self, task_name, action, match_cmdline=""):
+        with self.lock:
+            if self.stopped.is_set():
+                raise ValueError("Workspace access is closed.")
+            control = ServiceControl(
+                task_name=task_name, action=action, match_cmdline=match_cmdline,
+                name=f"服务 {task_name} ({action})", timeout=45,
+            )
+            # High-risk service control ALWAYS requires explicit local approval.
+            return self.enqueue(control, automatic=False)
 
     def enqueue(self, command, automatic):
         cutoff = time.monotonic() - 900
@@ -167,7 +197,9 @@ class CommandQueue:
     def run(self, request_id, item):
         started = time.monotonic()
         try:
-            if isinstance(item.command, NativePreset):
+            if isinstance(item.command, ServiceControl):
+                result = run_service_control(item.command, self.stopped)
+            elif isinstance(item.command, NativePreset):
                 result = run_native_preset(item.command, self.folder, self.stopped)
             else:
                 result = run_command(sandbox_command(self.folder, item.command), self.folder, self.stopped)
@@ -300,10 +332,67 @@ def decode_bytes(raw):
         return raw.decode("utf-8", errors="replace")
 
 
+def run_powershell(script, timeout=30):
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    full_script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + script
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", full_script],
+        shell=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=timeout,
+        creationflags=flags,
+        check=False,
+    )
+    combined = decode_bytes(proc.stdout) + ("\n" + decode_bytes(proc.stderr) if proc.stderr else "")
+    return int(proc.returncode), combined.strip()
+
+
+def run_service_control(control, stopped):
+    if stopped.is_set():
+        return ("cancelled", None, "", False)
+    safe_name = control.task_name.replace("'", "''")
+    match_cmd = control.match_cmdline.replace("'", "''")
+    steps = []
+    if control.action in ("stop", "restart"):
+        steps.append(f"Stop-ScheduledTask -TaskName '{safe_name}' -ErrorAction SilentlyContinue")
+        if match_cmd:
+            steps.append(
+                "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                f"Where-Object {{ $_.CommandLine -like '*{match_cmd}*' }} | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            )
+        steps.append("Start-Sleep -Seconds 2")
+    if control.action in ("start", "restart"):
+        steps.append(f"Start-ScheduledTask -TaskName '{safe_name}' -ErrorAction Stop")
+        steps.append("Start-Sleep -Seconds 2")
+    steps.append(
+        f"$t = Get-ScheduledTask -TaskName '{safe_name}' -ErrorAction Stop; "
+        "[pscustomobject]@{name=$t.TaskName; state=$t.State.ToString()} | ConvertTo-Json -Compress"
+    )
+    try:
+        code, out = run_powershell("; ".join(steps), timeout=control.timeout)
+    except subprocess.TimeoutExpired:
+        return ("failed", None, f"Service control timed out after {control.timeout}s.", False)
+    if code != 0:
+        return ("failed", code, redact(f"Task control failed (exit {code}): {out}")[-NATIVE_OUTPUT_LIMIT:], False)
+    parsed = out
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                parsed = json.loads(line)
+                break
+            except ValueError:
+                pass
+    payload = json.dumps({"ok": True, "action": control.action, "result": parsed}, ensure_ascii=False)
+    return ("completed", 0, redact(payload), False)
+
+
 def run_native_preset(preset, folder, stopped):
     root = Path(folder).resolve(strict=True)
     exe = Path(preset.executable)
-    if not exe.is_file() or root not in exe.absolute().parents:
+    if not exe.is_file() or (not preset.allow_external_exe and root not in exe.absolute().parents):
         return ("failed", None, "Preset executable is missing or outside the workspace.", False)
     if has_escaping_link(root):
         return ("failed", None, "Workspace contains a symlink escaping the project root.", False)
