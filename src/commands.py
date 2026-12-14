@@ -17,6 +17,7 @@ import win32event
 import win32job
 import win32process
 import pywintypes
+from security import database_file, private_name, redact
 
 
 OUTPUT_LIMIT = 24_000
@@ -31,6 +32,7 @@ class Command:
     name: str
     executable: str
     arguments: tuple[str, ...]
+    timeout: int = 60
 
     def validate(self):
         exe = Path(self.executable)
@@ -62,15 +64,19 @@ class ProjectShell:
     script: str
     read_only: bool
     name: str = "项目终端"
+    kronos: bool = False
+    timeout: int = 55
 
     def preview(self):
         return self.script
 
 
 class CommandQueue:
-    def __init__(self, folder, emit, file_permission="ask"):
+    def __init__(self, folder, emit, file_permission="ask", kronos=False, audit=None):
         self.folder = folder
         self.file_permission = file_permission
+        self.kronos = kronos
+        self.audit = audit
         self.emit = emit
         self.requests = {}
         self.lock = threading.RLock()
@@ -84,7 +90,16 @@ class CommandQueue:
             if self.stopped.is_set() or self.file_permission == "read":
                 raise ValueError("The project terminal is unavailable.")
             basic_read = self.file_permission == "smart" and script in SAFE_READ_COMMANDS
-            return self.enqueue(ProjectShell(script, basic_read), self.file_permission == "full" or basic_read)
+            if self.kronos and script not in SAFE_READ_COMMANDS:
+                raise ValueError("Kronos uses fixed read-only checks and isolated test presets.")
+            return self.enqueue(ProjectShell(script, basic_read or self.kronos, kronos=self.kronos),
+                                self.file_permission == "full" or basic_read)
+
+    def request_test(self, command_id, script):
+        with self.lock:
+            if self.stopped.is_set() or self.file_permission == "read" or not self.kronos:
+                raise ValueError("Kronos testing is unavailable in this workspace.")
+            return self.enqueue(ProjectShell(script, True, command_id, True, timeout=235), False)
 
     def enqueue(self, command, automatic):
         cutoff = time.monotonic() - 900
@@ -113,12 +128,14 @@ class CommandQueue:
                 return "expired"
             if not approve:
                 item.state = "rejected"
+                if self.audit:
+                    self.audit("terminal_approval", "denied", request_id=request_id)
                 return item.state
             if any(other.state == "running" for other in self.requests.values()):
                 return "busy"
             item.state = "running"
             self.emit("log", f"运行命令  {item.command.name}")
-            threading.Thread(target=self.run, args=(item,), daemon=True).start()
+            threading.Thread(target=self.run, args=(request_id, item), daemon=True).start()
             return item.state
 
     def status(self, request_id):
@@ -126,10 +143,11 @@ class CommandQueue:
             item = self.requests.get(request_id)
             if self.stopped.is_set() or item is None:
                 return {"status": "expired"}
-            return {"status": item.state, "output": item.output, "exit_code": item.exit_code,
+            return {"status": item.state, "output": redact(item.output), "exit_code": item.exit_code,
                     "truncated": item.truncated}
 
-    def run(self, item):
+    def run(self, request_id, item):
+        started = time.monotonic()
         try:
             result = run_command(sandbox_command(self.folder, item.command), self.folder, self.stopped)
         except ValueError as exc:
@@ -138,6 +156,9 @@ class CommandQueue:
             result = ("failed", None, "The local program or sandbox could not be started.", False)
         with self.lock:
             item.state, item.exit_code, item.output, item.truncated = result
+            if self.audit:
+                self.audit("terminal_result", item.state, request_id=request_id, returncode=item.exit_code,
+                           duration_ms=round((time.monotonic() - started) * 1000))
             self.emit("log", f"命令结束  {item.command.name} · {item.state}")
 
 
@@ -158,9 +179,9 @@ def sandbox_command(folder, shell):
         raise ValueError("The bundled sandbox failed its integrity check.")
     if app_folder.resolve().is_relative_to(folder) or folder.is_relative_to(app_folder.resolve()):
         raise ValueError("Choose a project outside the bridge installation folder.")
-    check_project_links(folder)
+    masks = check_project_links(folder, kronos=shell.kronos)
     args = (
-        "-d", DISTRO, "--user", "root", "--exec", "/usr/bin/timeout", "--signal=KILL", "55s",
+        "-d", DISTRO, "--user", "root", "--exec", "/usr/bin/timeout", "--signal=KILL", f"{shell.timeout}s",
         wsl_path(helper), "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
         "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
         "--setenv", "LANG", "C.UTF-8", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
@@ -173,21 +194,40 @@ def sandbox_command(folder, shell):
         "--ro-bind-try", "/etc/texmf", "/etc/texmf", "--ro-bind-try", "/var/lib/texmf", "/var/lib/texmf",
         "--ro-bind-try", "/etc/fonts", "/etc/fonts",
         "--ro-bind" if shell.read_only else "--bind", wsl_path(folder), "/workspace",
+        *masks,
         "--chdir", "/workspace", "--", "/bin/bash", "--noprofile", "--norc", "-c", shell.script,
     )
-    return Command(shell.name, str(wsl), args)
+    command = Command(shell.name, str(wsl), args, timeout=shell.timeout + 5)
+    if len(command.preview().encode("utf-16-le")) >= 64000:
+        raise ValueError("Too many project paths need isolation. Select a smaller workspace.")
+    return command
 
 
-def check_project_links(folder):
+def check_project_links(folder, kronos=False):
     def failed(error):
         raise error
 
+    masks = []
     for directory, folders, files in os.walk(folder, onerror=failed, followlinks=False):
         for entry in (*folders, *files):
-            info = (Path(directory) / entry).lstat()
-            if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                    or stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
+            path = Path(directory) / entry
+            info = path.lstat()
+            masked = private_name(entry) or (kronos and (
+                database_file(path) or entry.casefold() == "config.json"
+            ))
+            reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            if not reparse and masked:
+                destination = "/workspace/" + path.relative_to(folder).as_posix()
+                if stat.S_ISDIR(info.st_mode):
+                    folders.remove(entry)
+                    masks.extend(("--tmpfs", destination, "--remount-ro", destination))
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    masks.extend(("--ro-bind", "/dev/null", destination))
+                    continue
+            if reparse or (stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
                 raise ValueError("The project contains a linked folder or file. Use a project without links for terminal commands.")
+    return tuple(masks)
 
 
 def run_command(command, folder, stopped):
@@ -235,7 +275,7 @@ def run_command(command, folder, stopped):
                     except BaseException:
                         win32api.TerminateProcess(process, 1)
                         raise
-                    end = time.monotonic() + 60
+                    end = time.monotonic() + command.timeout
                     while not stopped.is_set() and time.monotonic() < end:
                         if win32event.WaitForSingleObject(process, 100) == win32event.WAIT_OBJECT_0:
                             state, exit_code = "completed", win32process.GetExitCodeProcess(process)

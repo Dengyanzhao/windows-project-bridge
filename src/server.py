@@ -3,8 +3,9 @@ import json
 import re
 import secrets
 import time
+from functools import wraps
 from html import escape
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import pywintypes
@@ -18,6 +19,9 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl, Field
 from starlette.responses import HTMLResponse, JSONResponse
+
+import kronos
+from security import redact, redact_result
 
 
 SCOPE = "workspace"
@@ -232,7 +236,34 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
             raise ValueError("The project changed. Run current_workspace before requesting another change.")
         return project
 
-    @server.tool(annotations=READ)
+    def tool(annotations):
+        def register(action):
+            @wraps(action)
+            def audited(*args, **kwargs):
+                project = current_project()
+                started = time.monotonic()
+                status, returncode = "error", None
+                try:
+                    result = redact_result(action(*args, **kwargs))
+                    status = "ok"
+                    if isinstance(result, dict):
+                        returncode = result.get("returncode", result.get("exit_code"))
+                        if result.get("status") in {"pending", "applied", "running", "busy", "conflict", "rejected"}:
+                            status = result["status"]
+                    return result
+                except ValueError as exc:
+                    status = "denied"
+                    raise ValueError(redact(str(exc))) from None
+                except Exception:
+                    raise ValueError("The project tool could not complete the request.") from None
+                finally:
+                    if project.audit:
+                        project.audit(action.__name__, status, arg_count=len(args) + len(kwargs),
+                                      returncode=returncode, duration_ms=round((time.monotonic() - started) * 1000))
+            return server.tool(annotations=annotations)(audited)
+        return register
+
+    @tool(READ)
     def current_workspace() -> dict[str, Any]:
         """Get the active folder name, its ID for changes, and the project's local permission level."""
         project = current_project()
@@ -240,14 +271,15 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
             raise ValueError("Workspace access is closed.")
         return {"name": project.root.name, "workspace_id": project.workspace_id,
                 "allow_edits": project.allow_edits, "file_permission": project.file_permission,
+                "profile": "kronos-paper" if project.kronos else "general",
                 "terminal": "Ubuntu Bash, mounted project at /workspace, offline"}
 
-    @server.tool(annotations=READ)
+    @tool(READ)
     def list_files(path: str = ".") -> dict[str, Any]:
         """List files and subfolders in a project-relative directory. Use "." for the project root."""
         return perform(current_project().list_dir, path)
 
-    @server.tool(annotations=READ)
+    @tool(READ)
     def read_file(
         path: str, start_line: Annotated[int, Field(ge=1)] = 1,
         line_count: Annotated[int, Field(ge=1, le=500)] = 200,
@@ -255,12 +287,12 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
         """Read UTF-8 lines and the file SHA-256. Continue with next_line when supplied."""
         return perform(current_project().read, path, start_line, line_count)
 
-    @server.tool(annotations=READ)
+    @tool(READ)
     def search_text(query: Annotated[str, Field(min_length=1, max_length=200)], path: str = ".") -> dict[str, Any]:
         """Search the selected project folder for literal text, ignoring case."""
         return perform(current_project().search, query, path)
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
+    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
     def propose_edit(
         workspace_id: str, path: str, content: Annotated[str, Field(max_length=131072)],
         expected_sha256: Annotated[str, Field(pattern=r"^(?:[0-9a-f]{64})?$")],
@@ -268,20 +300,86 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
         """Submit replacement text in the selected project. The local file permission decides whether to apply it or request approval. Get the current workspace ID and file SHA-256 first. Use an empty hash for a new file."""
         return perform(workspace(workspace_id).propose, path, content, expected_sha256)
 
-    @server.tool(annotations=READ)
+    @tool(READ)
     def edit_status(request_id: str) -> dict[str, str]:
         """Check whether the local owner approved, rejected, or has yet to review a proposed edit."""
         return {"status": current_project().edit_status(request_id)}
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
     def run_project_command(workspace_id: str, command: Annotated[str, Field(min_length=1, max_length=3000)]) -> dict[str, Any]:
         """Run a Bash command in the active project using an offline Ubuntu sandbox. Use /workspace or relative paths. The owner-selected permission can require approval. Poll project_command_status."""
         return perform(workspace(workspace_id).commands.request_shell, command)
 
-    @server.tool(annotations=READ)
+    @tool(READ)
     def project_command_status(request_id: str) -> dict[str, Any]:
         """Poll local approval and get the exit code and output of a project command."""
         return current_project().commands.status(request_id)
+
+    @tool(READ)
+    def kronos_health() -> dict[str, Any]:
+        """Check the Kronos paper configuration and fixed local web endpoint."""
+        return kronos.health(current_project())
+
+    @tool(READ)
+    def kronos_project_info() -> dict[str, Any]:
+        """Get Kronos version literals and database file metadata."""
+        return kronos.project_info(current_project())
+
+    @tool(READ)
+    def kronos_service_status() -> dict[str, Any]:
+        """Read the status of the fixed Kronos Windows tasks and project processes."""
+        return kronos.service_status(current_project())
+
+    @tool(READ)
+    def kronos_account_audit() -> dict[str, Any]:
+        """Count rows in recognized paper-account tables without exporting account records."""
+        return kronos.account_audit(current_project())
+
+    @tool(READ)
+    def kronos_list_jobs(limit: Annotated[int, Field(ge=1, le=50)] = 20) -> dict[str, Any]:
+        """Read status and timestamps for recent Kronos jobs."""
+        return kronos.list_jobs(current_project(), limit)
+
+    @tool(READ)
+    def kronos_job_detail(job_id: Annotated[str, Field(pattern=r"^[a-fA-F0-9]{32}$")]) -> dict[str, Any]:
+        """Read a specific Kronos job and its event metadata."""
+        return kronos.job_detail(current_project(), job_id)
+
+    @tool(READ)
+    def kronos_read_logs(
+        target: Literal["worker", "agent", "web", "backup"],
+        tail_lines: Annotated[int, Field(ge=1, le=500)] = 100,
+    ) -> dict[str, Any]:
+        """Read a redacted, bounded tail of a known Kronos log."""
+        return kronos.logs(current_project(), target, tail_lines)
+
+    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+    def kronos_run_tests(
+        workspace_id: str, command_id: Literal["unit_tests", "agent_tests", "market_data_tests", "v093_tests"],
+    ) -> dict[str, Any]:
+        """Queue a fixed Kronos test suite for local approval in the offline, read-only WSL sandbox."""
+        return kronos.run_tests(workspace(workspace_id), command_id)
+
+    @tool(READ)
+    def kronos_compile(paths: Annotated[list[str], Field(min_length=1, max_length=25)]) -> dict[str, Any]:
+        """Check Python syntax without importing project modules or writing bytecode."""
+        return kronos.compile_files(current_project(), paths)
+
+    @tool(READ)
+    def kronos_get_diff(
+        path: str, proposed_content: Annotated[str, Field(max_length=131072)],
+    ) -> dict[str, Any]:
+        """Preview a proposed Kronos text edit without writing it."""
+        project = current_project()
+        kronos.require_kronos(project)
+        return project.preview_edit(path, proposed_content)
+
+    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
+    def kronos_create_backup(
+        workspace_id: str, tag: str, paths: Annotated[list[str], Field(min_length=1, max_length=10)],
+    ) -> dict[str, Any]:
+        """Copy eligible Kronos text files to the bridge's local backup directory."""
+        return workspace(workspace_id).create_backup(tag, paths)
 
     @server.custom_route("/pair/{ticket}", methods=["GET", "POST"])
     async def pair(request):

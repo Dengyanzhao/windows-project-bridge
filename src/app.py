@@ -22,6 +22,7 @@ from project import FILE_PERMISSIONS, Project
 from server import build_app
 from commands import CommandQueue
 from storage import OAuthStore, Settings, data_directory
+from audit import Audit
 
 
 GEMINI_URL = "https://gemini.google.com/"
@@ -30,7 +31,7 @@ EXTERNAL_PORT = 8765
 FILE_PERMISSION_DESCRIPTIONS = {
     "ask": "修改文件和运行命令前逐次确认。",
     "smart": "自动处理文档小改动和基本只读命令。",
-    "full": "项目内的读写和终端命令直接执行。",
+    "full": "普通项目文件可直接读写，受保护路径仍隔离。",
 }
 
 
@@ -48,16 +49,19 @@ class Session:
         self.server = None
 
     def make_project(self, directory, file_permission):
-        project = Project(directory, file_permission, self.emit)
+        project = Project(directory, file_permission, self.emit,
+                          (self.settings_dir / "backups") if self.settings_dir else None)
         app_home = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
         protected = [app_home]
         if self.settings_dir:
             protected.append(self.settings_dir.resolve())
-        if project.file_permission == "full" and any(
+        if any(
             project.root.is_relative_to(path) or path.is_relative_to(project.root) for path in protected
         ):
             raise ValueError("请选择与桥接软件和设置目录分开的项目文件夹。")
-        project.commands = CommandQueue(project.root, self.emit, project.file_permission)
+        if self.settings_dir:
+            project.audit = Audit(self.settings_dir / "logs", project.workspace_id, self.emit)
+        project.commands = CommandQueue(project.root, self.emit, project.file_permission, project.kronos, project.audit)
         return project
 
     def switch(self, directory, file_permission):
@@ -239,7 +243,7 @@ class Window:
         self.pending = []
         self.oauth_log = []
         self.permission_tiles = {}
-        root.title("Windows 项目桥接 v2.2.1")
+        root.title("Windows 项目桥接 v2.3.0")
         root.geometry("1080x730")
         root.minsize(880, 680)
         root.configure(bg="#eef3f0")
@@ -409,8 +413,8 @@ class Window:
             return
         if new_key == "full" and not messagebox.askokcancel(
             "完全允许访问项目文件夹",
-            "Gemini 可以直接读写项目内的文本文件，也可以在隔离终端中修改项目文件。"
-            "\n项目里的隐藏文件和凭据也可能被读取。确定启用这个权限吗？",
+            "Gemini 可以直接操作普通项目文件。受保护路径仍隔离，Kronos 的文件写入仍需本机审批。"
+            "\n确定启用这个权限吗？",
             parent=self.root,
         ):
             self.file_permission.set(FILE_PERMISSIONS[previous])

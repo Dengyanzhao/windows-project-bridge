@@ -1,6 +1,8 @@
+import base64
 import difflib
 import fnmatch
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -10,6 +12,10 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from datetime import datetime, timezone
+
+from security import REDACTED, database_file, private_name, redact
+from storage import atomic_write
 
 
 MAX_BYTES = 128 * 1024
@@ -22,15 +28,7 @@ AUTO_APPROVAL_SUFFIXES = {".md", ".markdown", ".rst", ".txt", ".adoc"}
 AUTO_APPROVAL_MAX_LINES = 80
 REVIEW_DOCUMENT_NAMES = ("requirements*.txt", "constraints*.txt", "cmakelists.txt",
                          "agents.md", "claude.md", "gemini.md", "copilot-instructions.md")
-BLOCKED = {
-    ".git", ".svn", ".hg", ".ssh", ".aws", ".azure", ".gnupg", ".kube",
-    "node_modules", ".venv", "venv", "__pycache__", ".codex", "appdata",
-    ".npmrc", ".pypirc", ".netrc", ".git-credentials", "desktop.ini",
-}
-SECRET_PATTERNS = (
-    ".env*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*",
-    "credentials*", "secrets*", "service-account*.json",
-)
+NOISY_NAMES = {"node_modules", "__pycache__", "appdata", "desktop.ini"}
 WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?", re.I)
 
 
@@ -40,9 +38,8 @@ def usable_name(name, full=False):
         name and not name.endswith((" ", ".")) and "~" not in name
         and not any(char in '<>:"/\\|?*' or ord(char) < 32 for char in name)
         and not WINDOWS_DEVICE.fullmatch(name)
-        and (full or key not in BLOCKED
-             and not any(fnmatch.fnmatchcase(key, pattern) for pattern in SECRET_PATTERNS))
-        and not key.startswith(".gemini-bridge-")
+        and (full or key not in NOISY_NAMES)
+        and not private_name(key)
     )
 
 
@@ -67,7 +64,7 @@ class Edit:
 
 
 class Project:
-    def __init__(self, folder, file_permission, emit):
+    def __init__(self, folder, file_permission, emit, backup_root=None):
         self.root = Path(folder).resolve(strict=True)
         if not self.root.is_dir() or self.root == Path(self.root.anchor):
             raise ValueError("请选择一个具体项目目录。")
@@ -81,6 +78,12 @@ class Project:
         self.file_permission = file_permission
         self.allow_edits = file_permission != "read"
         self.workspace_id = secrets.token_urlsafe(18)
+        self.backup_root = backup_root
+        self.audit = None
+        self.kronos = self.root.name.casefold() == "kronosquantai" or (
+            (self.root / "quant" / "engine.py").is_file()
+            and (self.root / "quant" / "agent_core.py").is_file()
+        )
         self.emit = emit
         self.lock = threading.RLock()
         self.active = True
@@ -138,6 +141,10 @@ class Project:
         }
 
     def load(self, relative):
+        if database_file(relative):
+            raise ValueError("Use a dedicated read-only database tool.")
+        if self.kronos and Path(relative).name.casefold() == "config.json":
+            raise ValueError("Use the Kronos health tool for trading configuration status.")
         with self.path(relative).open("rb") as stream:
             check_entry(os.fstat(stream.fileno()), file_only=True)
             content = stream.read(MAX_BYTES + 1)
@@ -149,7 +156,10 @@ class Project:
     def read(self, relative, start_line, line_count):
         self.emit("log", f"读取  {relative}")
         content = self.load(relative)
-        lines = content.decode("utf-8-sig").splitlines(keepends=True)
+        original = content.decode("utf-8-sig")
+        # Redact fields before selecting any line range. Preserve the line indices
+        # even when a credential spans multiple lines.
+        lines = redact(original).splitlines(keepends=True)
         start = min(start_line - 1, len(lines))
         end = min(start + line_count, len(lines))
         return {"content": "".join(lines[start:end]), "total_lines": len(lines),
@@ -173,7 +183,7 @@ class Project:
                         queue.append((relative, depth + 1))
                     continue
                 try:
-                    content = self.load(relative).decode("utf-8-sig")
+                    content = redact(self.load(relative).decode("utf-8-sig"))
                 except (OSError, ValueError):
                     continue
                 for line_no, line in enumerate(content.splitlines(), 1):
@@ -183,32 +193,58 @@ class Project:
                             return {"matches": matches, "truncated": True}
         return {"matches": matches, "truncated": False}
 
+    def edit_data(self, path, content, expected_sha256=None):
+        target = self.path(path, allow_missing=True)
+        if target == self.root:
+            raise ValueError("Choose a text file.")
+        if database_file(target):
+            raise ValueError("Database files and journals cannot be edited.")
+        protected_config = self.kronos and target.name.casefold() == "config.json"
+        if protected_config and target != self.root / "config.json":
+            raise ValueError("Nested Kronos configuration cannot be edited.")
+        if target.exists() and protected_config:
+            with target.open("rb") as stream:
+                check_entry(os.fstat(stream.fileno()), file_only=True)
+                before = stream.read(MAX_BYTES + 1)
+            if len(before) > MAX_BYTES:
+                raise ValueError("The config file is too large.")
+        else:
+            before = self.load(path) if target.exists() else None
+        old = (before or b"").decode("utf-8-sig")
+        digest = hashlib.sha256(before).hexdigest() if before is not None else ""
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise ValueError("File changed or already exists. Read it again.")
+        if redact(old) != old or redact(content) != content or REDACTED in content:
+            raise ValueError("This edit contains protected or redacted credential values.")
+        if protected_config:
+            validate_paper_config(content)
+        after = content.encode("utf-8")
+        if before and before.startswith(b"\xef\xbb\xbf"):
+            after = b"\xef\xbb\xbf" + after
+        if len(after) > MAX_BYTES or b"\0" in after:
+            raise ValueError("Only UTF-8 text files up to 128 KiB are supported.")
+        delta = list(difflib.unified_diff(
+            old.splitlines(keepends=True), content.splitlines(keepends=True),
+            fromfile="当前文件", tofile="拟议修改",
+        ))
+        return target, before, after, delta
+
+    def preview_edit(self, path, content):
+        with self.lock:
+            _, before, _, delta = self.edit_data(path, content)
+            return {"sha256": hashlib.sha256(before).hexdigest() if before is not None else "",
+                    "diff": "".join(delta)[:24000]}
+
     def propose(self, path, content, expected_sha256):
         with self.lock:
             if not self.allow_edits:
                 raise ValueError("Local owner started this workspace in read-only mode.")
-            target = self.path(path, allow_missing=True)
-            if target == self.root:
-                raise ValueError("Choose a text file.")
-            before = self.load(path) if target.exists() else None
-            digest = hashlib.sha256(before).hexdigest() if before is not None else ""
-            if digest != expected_sha256:
-                raise ValueError("File changed or already exists. Read it again.")
-            after = content.encode("utf-8")
-            if before and before.startswith(b"\xef\xbb\xbf"):
-                after = b"\xef\xbb\xbf" + after
-            if len(after) > MAX_BYTES or b"\0" in after:
-                raise ValueError("Only UTF-8 text files up to 128 KiB are supported.")
+            target, before, after, delta = self.edit_data(path, content, expected_sha256)
             if before == after:
                 return {"status": "unchanged"}
-            old = (before or b"").decode("utf-8-sig")
-            delta = list(difflib.unified_diff(
-                old.splitlines(keepends=True), content.splitlines(keepends=True),
-                fromfile="当前文件", tofile="拟议修改",
-            ))
             relative = target.relative_to(self.root)
             changed_lines = sum(line.startswith(("+", "-")) for line in delta[2:])
-            if self.file_permission == "full" or (
+            if not self.kronos and (self.file_permission == "full" or (
                 self.file_permission == "smart"
                 and before is not None
                 and all(not part.startswith(".") for part in relative.parts)
@@ -217,7 +253,7 @@ class Project:
                             for pattern in REVIEW_DOCUMENT_NAMES)
                 and not content.isspace() and bool(content)
                 and 1 <= changed_lines <= AUTO_APPROVAL_MAX_LINES
-            ):
+            )):
                 result = self.apply_edit(path, before, after)
                 if result == "applied":
                     self.emit("log", f"自动写入  {path}")
@@ -247,14 +283,27 @@ class Project:
             edit = self.edits[request_id]
             if not approved:
                 edit.status = "rejected"
+                if self.audit:
+                    self.audit("file_approval", "denied", request_id=request_id)
                 return edit.status
             edit.status = self.apply_edit(edit.path, edit.before, edit.after)
+            if self.audit:
+                self.audit("file_approval", edit.status, request_id=request_id)
             return edit.status
 
     def apply_edit(self, path, before, after):
         target = self.path(path, allow_missing=True)
-        if (self.load(path) if target.exists() else None) != before:
+        def matches():
+            if not target.exists():
+                return before is None
+            with self.path(path).open("rb") as stream:
+                check_entry(os.fstat(stream.fileno()), file_only=True)
+                return stream.read(MAX_BYTES + 1) == before
+
+        if not matches():
             return "conflict"
+        if before is not None and self.backup_root is not None:
+            self.save_backup(target.relative_to(self.root).as_posix(), before)
         descriptor, name = tempfile.mkstemp(prefix=".gemini-bridge-", dir=target.parent)
         try:
             with os.fdopen(descriptor, "wb") as stream:
@@ -270,9 +319,43 @@ class Project:
                 except FileExistsError:
                     return "conflict"
             else:
-                if self.load(path) != before:
+                if not matches():
                     return "conflict"
                 os.replace(name, target)
         finally:
             Path(name).unlink(missing_ok=True)
         return "applied"
+
+    def save_backup(self, relative, data, backup_id=None):
+        if self.backup_root is None:
+            raise ValueError("Local backup storage is not configured.")
+        backup_id = backup_id or secrets.token_hex(12)
+        digest = hashlib.sha256(data).hexdigest()
+        backup = {"path": relative, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                  "sha256": digest, "content_base64": base64.b64encode(data).decode("ascii")}
+        target = self.backup_root / self.workspace_id / (backup_id + ".json")
+        atomic_write(target, json.dumps(backup, ensure_ascii=False).encode("utf-8"))
+        return {"id": backup_id, "sha256": digest}
+
+    def create_backup(self, tag, paths):
+        if not self.kronos or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", tag):
+            raise ValueError("Choose a Kronos project and a valid backup tag.")
+        with self.lock:
+            files = [(self.path(path).relative_to(self.root).as_posix(), self.load(path)) for path in paths]
+            if any(redact(data.decode("utf-8-sig")) != data.decode("utf-8-sig") for _, data in files):
+                raise ValueError("Credential-bearing files are not eligible for manual backup.")
+            return {"backups": [self.save_backup(path, data, f"{tag}-{secrets.token_hex(8)}")
+                                for path, data in files]}
+
+
+def validate_paper_config(content):
+    def no_duplicates(pairs):
+        config = dict(pairs)
+        if len(config) != len(pairs):
+            raise ValueError("Duplicate JSON settings are not supported.")
+        return config
+
+    config = json.loads(content, object_pairs_hook=no_duplicates)
+    if not isinstance(config, dict) or config.get("live_trading") is not False or config.get("mode") != "paper":
+        raise ValueError("Kronos configuration must keep live_trading=false and mode=paper.")
+    return config
