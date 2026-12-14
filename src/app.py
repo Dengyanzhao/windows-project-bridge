@@ -23,6 +23,7 @@ from server import build_app
 from commands import CommandQueue
 from storage import OAuthStore, Settings, data_directory
 from audit import Audit
+from config_dialog import WorkspaceConfigDialog
 from workspace_tools import refresh_workspace_config
 
 
@@ -248,7 +249,7 @@ class Window:
         self.pending = []
         self.oauth_log = []
         self.permission_tiles = {}
-        root.title("Windows 项目桥接 v2.5.0")
+        root.title("Windows 项目桥接 v2.5.1")
         root.geometry("1080x730")
         root.minsize(880, 680)
         root.configure(bg="#eef3f0")
@@ -342,7 +343,7 @@ class Window:
             self.permission_tiles[key] = (tile, radio, description)
         ttk.Checkbutton(project, text="启动时恢复上次项目", variable=self.auto_start,
                         command=self.save_preferences).grid(row=6, column=0, sticky="w", pady=(3, 0))
-        ttk.Button(project, text="本机探测地址", command=self.edit_probes).grid(row=6, column=1, sticky="e")
+        ttk.Button(project, text="工作区扩展配置", command=self.edit_workspace_config).grid(row=6, column=1, sticky="e")
 
         connection = ttk.Frame(page, style="Card.TFrame", padding=16, borderwidth=1, relief="solid")
         connection.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
@@ -446,6 +447,28 @@ class Window:
         self.update_review()
         self.log(f"已启用项目  {self.session.project.root.name}")
         return True
+
+    def edit_workspace_config(self):
+        if not self.directory.get():
+            messagebox.showinfo("工作区扩展配置", "请先选择项目文件夹。", parent=self.root)
+            return
+        key = str(Path(self.directory.get()).resolve()).casefold()
+        probes = dict(self.settings.data.get("probes", {}))
+        legacy_probes = tuple(probes.get(key, []))
+
+        def on_saved(cfg_path, parsed):
+            probes[key] = list(parsed["allowed_probe_urls"])
+            self.save_preferences(probes=probes)
+            if self.session:
+                self.session.project.probe_urls = tuple(parsed["allowed_probe_urls"])
+                self.session.project.managed_tasks = parsed["managed_tasks"]
+                self.session.project.custom_presets = parsed["custom_presets"]
+            self.log(
+                f"已保存工作区配置  任务 {len(parsed['managed_tasks'])} / "
+                f"预设 {len(parsed['custom_presets'])} / URL {len(parsed['allowed_probe_urls'])}"
+            )
+
+        WorkspaceConfigDialog(self.root, self.settings_dir, self.directory.get(), legacy_probes, on_saved=on_saved)
 
     def edit_probes(self):
         if not self.directory.get():

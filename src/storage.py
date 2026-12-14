@@ -130,6 +130,66 @@ def load_workspace_config(settings_dir, workspace_root):
     }
 
 
+def save_workspace_config(settings_dir, workspace_root, entry):
+    parsed = _parse_workspace_entry(entry)
+    if parsed is None:
+        raise ValueError("工作区配置格式无效。")
+    target_path = str(Path(workspace_root).resolve(strict=False))
+    target_key = _normalize_workspace_key(target_path)
+    cfg_path = Path(settings_dir) / "workspace-configs.json"
+
+    items = []
+    if cfg_path.is_file():
+        try:
+            raw = json.loads(cfg_path.read_bytes().decode("utf-8-sig"))
+        except (OSError, ValueError):
+            raw = []
+        if isinstance(raw, dict) and isinstance(raw.get("workspace"), str):
+            items = [raw]
+        elif isinstance(raw, list):
+            items = [item for item in raw if isinstance(item, dict) and isinstance(item.get("workspace"), str)]
+        elif isinstance(raw, dict):
+            for key, value in raw.items():
+                if isinstance(key, str) and isinstance(value, dict):
+                    items.append({"workspace": key, **value})
+
+    serialized = {
+        "workspace": target_path,
+        "allowed_probe_urls": list(parsed["allowed_probe_urls"]),
+        "managed_tasks": {
+            name: {
+                "actions": list(spec["actions"]),
+                **({"match_cmdline": spec["match_cmdline"]} if spec.get("match_cmdline") else {}),
+            }
+            for name, spec in parsed["managed_tasks"].items()
+        },
+        "custom_presets": {
+            preset_id: {
+                "exe": spec["exe"],
+                "args": list(spec["args"]),
+                **({"approval": spec["approval"]} if spec.get("approval") is not None else {}),
+                **({"timeout": spec["timeout"]} if spec.get("timeout", 240) != 240 else {}),
+            }
+            for preset_id, spec in parsed["custom_presets"].items()
+        },
+    }
+
+    updated = []
+    replaced = False
+    for item in items:
+        if _normalize_workspace_key(item["workspace"]) == target_key:
+            if not replaced:
+                updated.append(serialized)
+                replaced = True
+        else:
+            updated.append(item)
+    if not replaced:
+        updated.append(serialized)
+
+    atomic_write(cfg_path, json.dumps(updated, ensure_ascii=False, indent=2).encode("utf-8"))
+    return cfg_path, parsed
+
+
 def program_directory():
     return Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 

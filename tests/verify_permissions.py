@@ -294,6 +294,20 @@ def verify_native_presets(parent):
         svc_job = control_service(project, "BridgeTestNonexistentTask", "restart")
         assert svc_job["status"] == "pending", svc_job
         assert project.commands.decide(svc_job["request_id"], False) == "rejected"
+
+        # save_workspace_config preserves other workspaces and round-trips cleanly
+        from storage import load_workspace_config, save_workspace_config
+        import config_dialog  # ensure GUI dialog module imports cleanly
+        assert config_dialog.WorkspaceConfigDialog is not None
+        other_ws = parent / "other-project"
+        save_workspace_config(settings_dir, other_ws, {
+            "workspace": str(other_ws),
+            "allowed_probe_urls": ["http://127.0.0.1:9000/ping"],
+            "managed_tasks": {"OtherTask": {"actions": ["start"]}},
+            "custom_presets": {},
+        })
+        assert load_workspace_config(settings_dir, root)["managed_tasks"]["BridgeTestNonexistentTask"]["actions"] == ("start", "restart")
+        assert load_workspace_config(settings_dir, other_ws)["allowed_probe_urls"] == ("http://127.0.0.1:9000/ping",)
     finally:
         os.environ.pop("TEST_BRIDGE_API_KEY", None)
         os.environ.pop("TEST_BRIDGE_AUTH_TOKEN", None)
