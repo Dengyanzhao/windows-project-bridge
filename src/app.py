@@ -249,7 +249,7 @@ class Window:
         self.pending = []
         self.oauth_log = []
         self.permission_tiles = {}
-        root.title("Windows 项目桥接 v2.5.1")
+        root.title("Windows 项目桥接 v2.5.2")
         root.geometry("1080x730")
         root.minsize(880, 680)
         root.configure(bg="#eef3f0")

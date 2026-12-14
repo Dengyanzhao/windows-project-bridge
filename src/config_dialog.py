@@ -51,34 +51,39 @@ class WorkspaceConfigDialog:
 
         self.win = tk.Toplevel(parent)
         self.win.title("工作区扩展配置")
-        self.win.geometry("760x560")
-        self.win.minsize(680, 500)
+        self.win.geometry("780x640")
+        self.win.minsize(680, 520)
         self.win.configure(bg="#eef3f0")
         self.win.transient(parent)
         self.win.grab_set()
+        self.status_var = tk.StringVar(value="")
+        self._json_dirty = False
         self._build_ui()
         self._refresh_all()
 
     def _build_ui(self):
         header = ttk.Frame(self.win, style="Page.TFrame", padding=(16, 12, 16, 6))
-        header.pack(fill="x")
+        header.pack(side="top", fill="x")
         ttk.Label(header, text=f"当前项目：{self.workspace_root}", style="FieldLabel.TLabel",
                   background="#eef3f0").pack(anchor="w")
         ttk.Label(header, text=f"保存位置：{self.settings_dir / 'workspace-configs.json'}（项目外，AI 不可读写）",
                   style="Muted.TLabel", background="#eef3f0").pack(anchor="w", pady=(2, 0))
 
+        # Pack footer BEFORE notebook so Save/Close buttons are always visible even on HiDPI screens.
+        footer = ttk.Frame(self.win, style="Page.TFrame", padding=(16, 8, 16, 14))
+        footer.pack(side="bottom", fill="x")
+        ttk.Label(footer, textvariable=self.status_var, foreground="#174f35",
+                  background="#eef3f0", font=("Microsoft YaHei UI", 9, "bold")).pack(side="left")
+        ttk.Button(footer, text="关闭", command=self.win.destroy).pack(side="right", padx=(8, 0))
+        ttk.Button(footer, text="保存并关闭", style="Primary.TButton", command=self._save_and_close).pack(side="right")
+
         self.notebook = ttk.Notebook(self.win)
-        self.notebook.pack(fill="both", expand=True, padx=16, pady=6)
+        self.notebook.pack(side="top", fill="both", expand=True, padx=16, pady=6)
 
         self._build_services_tab()
         self._build_presets_tab()
         self._build_urls_tab()
         self._build_json_tab()
-
-        footer = ttk.Frame(self.win, style="Page.TFrame", padding=(16, 6, 16, 14))
-        footer.pack(fill="x")
-        ttk.Button(footer, text="取消", command=self.win.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(footer, text="保存配置", style="Primary.TButton", command=self._save).pack(side="right")
 
     def _build_services_tab(self):
         tab = ttk.Frame(self.notebook, padding=12)
@@ -87,7 +92,7 @@ class WorkspaceConfigDialog:
         tab.rowconfigure(0, weight=1)
 
         cols = ("name", "actions", "match")
-        self.svc_tree = ttk.Treeview(tab, columns=cols, show="headings", height=7)
+        self.svc_tree = ttk.Treeview(tab, columns=cols, show="headings", height=5)
         self.svc_tree.heading("name", text="计划任务名")
         self.svc_tree.heading("actions", text="允许操作")
         self.svc_tree.heading("match", text="进程清理关键字（可选）")
@@ -134,7 +139,7 @@ class WorkspaceConfigDialog:
         tab.rowconfigure(0, weight=1)
 
         cols = ("id", "exe", "approval", "args")
-        self.preset_tree = ttk.Treeview(tab, columns=cols, show="headings", height=6)
+        self.preset_tree = ttk.Treeview(tab, columns=cols, show="headings", height=5)
         self.preset_tree.heading("id", text="预设 ID")
         self.preset_tree.heading("exe", text="程序路径")
         self.preset_tree.heading("approval", text="审批策略")
@@ -218,9 +223,10 @@ class WorkspaceConfigDialog:
         self.json_text = tk.Text(tab, font=("Consolas", 9), bg="#f4f8f5", fg="#203c31",
                                  relief="solid", borderwidth=1, wrap="none")
         self.json_text.grid(row=1, column=0, sticky="nsew")
+        self.json_text.bind("<KeyRelease>", lambda _e: setattr(self, "_json_dirty", True))
         btns = ttk.Frame(tab, padding=(0, 8, 0, 0))
         btns.grid(row=2, column=0, sticky="w")
-        ttk.Button(btns, text="从 JSON 载入到表单", command=self._import_json).pack(side="left")
+        ttk.Button(btns, text="从 JSON 载入并保存", command=self._import_json).pack(side="left")
         ttk.Button(btns, text="重置为当前表单 JSON", command=self._sync_json_view).pack(side="left", padx=(8, 0))
 
     def _refresh_all(self):
@@ -262,6 +268,7 @@ class WorkspaceConfigDialog:
         }
         self.json_text.delete("1.0", "end")
         self.json_text.insert("1.0", json.dumps(payload, ensure_ascii=False, indent=2))
+        self._json_dirty = False
 
     def _on_svc_select(self, _event=None):
         sel = self.svc_tree.selection()
@@ -290,11 +297,13 @@ class WorkspaceConfigDialog:
             return
         self.managed_tasks[name] = {"actions": actions, "match_cmdline": match}
         self._refresh_all()
+        self._persist("已保存计划任务白名单")
 
     def _del_service(self):
         for name in self.svc_tree.selection():
             self.managed_tasks.pop(name, None)
         self._refresh_all()
+        self._persist("已删除选中计划任务并保存")
 
     def _browse_exe(self):
         chosen = filedialog.askopenfilename(
@@ -362,11 +371,13 @@ class WorkspaceConfigDialog:
             "timeout": timeout,
         }
         self._refresh_all()
+        self._persist("已保存自定义预设")
 
     def _del_preset(self):
         for pid in self.preset_tree.selection():
             self.custom_presets.pop(pid, None)
         self._refresh_all()
+        self._persist("已删除选中预设并保存")
 
     def _add_url(self):
         url = self.url_input.get().strip()
@@ -376,22 +387,20 @@ class WorkspaceConfigDialog:
         if url not in self.allowed_probe_urls:
             self.allowed_probe_urls.append(url)
             self._refresh_all()
+            self._persist("已保存本地 URL 白名单")
 
     def _del_url(self):
         indices = list(self.url_list.curselection())
         for idx in reversed(indices):
             del self.allowed_probe_urls[idx]
         self._refresh_all()
+        self._persist("已删除选中地址并保存")
 
-    def _import_json(self):
+    def _parse_json_tab(self):
         text = self.json_text.get("1.0", "end").strip()
-        try:
-            data = json.loads(text)
-            if not isinstance(data, dict):
-                raise ValueError("JSON 顶层必须是对象。")
-        except ValueError as exc:
-            messagebox.showerror("JSON 解析失败", str(exc), parent=self.win)
-            return
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("JSON 顶层必须是对象。")
 
         tasks = {}
         for name, spec in (data.get("managed_tasks") or {}).items():
@@ -419,9 +428,17 @@ class WorkspaceConfigDialog:
         self.custom_presets = presets
         self.allowed_probe_urls = list(dict.fromkeys(urls))
         self._refresh_all()
-        messagebox.showinfo("已载入", "JSON 已载入各标签页，请点击右下角「保存配置」写入磁盘。", parent=self.win)
 
-    def _save(self):
+    def _import_json(self):
+        try:
+            self._parse_json_tab()
+        except ValueError as exc:
+            messagebox.showerror("JSON 解析失败", str(exc), parent=self.win)
+            return
+        if self._persist("已从 JSON 载入并保存"):
+            messagebox.showinfo("已保存", "JSON 配置已校验并自动保存到磁盘。", parent=self.win)
+
+    def _persist(self, message="配置已保存"):
         entry = {
             "workspace": str(self.workspace_root),
             "allowed_probe_urls": self.allowed_probe_urls,
@@ -432,7 +449,18 @@ class WorkspaceConfigDialog:
             cfg_path, parsed = save_workspace_config(self.settings_dir, self.workspace_root, entry)
         except (OSError, ValueError) as exc:
             messagebox.showerror("保存失败", str(exc), parent=self.win)
-            return
+            return False
+        self.status_var.set(f"✓ {message}")
         if self.on_saved:
             self.on_saved(cfg_path, parsed)
-        self.win.destroy()
+        return True
+
+    def _save_and_close(self):
+        if self._json_dirty or self.notebook.index(self.notebook.select()) == 3:
+            try:
+                self._parse_json_tab()
+            except ValueError as exc:
+                messagebox.showerror("JSON 解析失败", str(exc), parent=self.win)
+                return
+        if self._persist("配置已保存"):
+            self.win.destroy()
