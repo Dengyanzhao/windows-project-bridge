@@ -61,6 +61,8 @@ class Edit:
     diff: str
     created: float
     status: str = "pending"
+    operation: str = "write"
+    destination: str = ""
 
 
 class Project:
@@ -84,6 +86,7 @@ class Project:
         self.lock = threading.RLock()
         self.active = True
         self.edits = {}
+        self.probe_urls = ()
 
     def stop(self):
         with self.lock:
@@ -217,6 +220,72 @@ class Project:
             return {"sha256": hashlib.sha256(before).hexdigest() if before is not None else "",
                     "diff": "".join(delta)[:24000]}
 
+    def patch(self, path, expected_sha256, edits, preview):
+        with self.lock:
+            source = self.load(path)
+            if hashlib.sha256(source).hexdigest() != expected_sha256:
+                raise ValueError("File changed. Read it again.")
+            original = source.decode("utf-8-sig")
+            spans = []
+            for edit in edits:
+                start = original.find(edit.old_text)
+                if start < 0 or original.find(edit.old_text, start + 1) != -1:
+                    raise ValueError("Each old_text must match exactly once in the original file.")
+                spans.append((start, start + len(edit.old_text), edit.new_text))
+            parts = []
+            cursor = 0
+            for start, end, replacement in sorted(spans):
+                if start < cursor:
+                    raise ValueError("Patch ranges overlap.")
+                parts.extend([original[cursor:start], replacement])
+                cursor = end
+            content = "".join(parts) + original[cursor:]
+            if preview:
+                return self.preview_edit(path, content)
+            return self.propose(path, content, expected_sha256)
+
+    def manage(self, operation, path, expected_sha256, destination):
+        with self.lock:
+            if not self.allow_edits or self.backup_root is None:
+                raise ValueError("File management requires editing and local backup storage.")
+            data = self.load(path)
+            if hashlib.sha256(data).hexdigest() != expected_sha256:
+                raise ValueError("File changed. Read it again.")
+            if redact(data.decode("utf-8-sig")) != data.decode("utf-8-sig"):
+                raise ValueError("This file contains protected credentials.")
+            if operation == "delete":
+                if destination:
+                    raise ValueError("Deletion does not take a destination.")
+                summary = f"删除文件  {path}"
+            elif operation in {"move", "rename"}:
+                target = self.path(destination, allow_missing=True)
+                if target.exists() or database_file(target):
+                    raise ValueError("Choose an unused, accessible destination.")
+                summary = f"移动文件  {path}\n目标路径  {destination}"
+            else:
+                raise ValueError("Unsupported operation.")
+            edit = Edit(path, data, b"", summary, time.monotonic(), operation=operation, destination=destination)
+            if self.file_permission == "full":
+                return {"status": self.apply_management(edit)}
+            return self.queue_edit(edit)
+
+    def apply_management(self, edit):
+        source = self.path(edit.path)
+        if self.load(edit.path) != edit.before:
+            return "conflict"
+        self.save_backup(edit.path, edit.before)
+        if self.load(edit.path) != edit.before:
+            return "conflict"
+        if edit.operation == "delete":
+            source.unlink()
+        else:
+            target = self.path(edit.destination, allow_missing=True)
+            if target.exists():
+                return "conflict"
+            os.rename(source, target)
+        self.emit("log", edit.diff)
+        return "applied"
+
     def propose(self, path, content, expected_sha256):
         with self.lock:
             if not self.allow_edits:
@@ -241,15 +310,18 @@ class Project:
                     self.emit("log", f"自动写入  {path}")
                 return {"status": result}
 
-            expiry = time.monotonic() - 900
-            self.edits = {key: edit for key, edit in self.edits.items() if edit.created > expiry}
-            if len(self.edits) >= 24 or sum(edit.status == "pending" for edit in self.edits.values()) >= 6:
-                raise ValueError("The local approval inbox has reached its limit.")
             patch = "".join(line if line.endswith("\n") else line + "\n\\ 文件末尾无换行\n" for line in delta)
-            request_id = secrets.token_urlsafe(12)
-            self.edits[request_id] = Edit(path, before, after, patch, time.monotonic())
-            self.emit("edit", request_id)
-            return {"status": "pending", "request_id": request_id}
+            return self.queue_edit(Edit(path, before, after, patch, time.monotonic()))
+
+    def queue_edit(self, edit):
+        expiry = time.monotonic() - 900
+        self.edits = {key: item for key, item in self.edits.items() if item.created > expiry}
+        if len(self.edits) >= 24 or sum(item.status == "pending" for item in self.edits.values()) >= 6:
+            raise ValueError("The local approval inbox has reached its limit.")
+        request_id = secrets.token_urlsafe(12)
+        self.edits[request_id] = edit
+        self.emit("edit", request_id)
+        return {"status": "pending", "request_id": request_id}
 
     def edit_status(self, request_id):
         with self.lock:
@@ -268,7 +340,10 @@ class Project:
                 if self.audit:
                     self.audit("file_approval", "denied", request_id=request_id)
                 return edit.status
-            edit.status = self.apply_edit(edit.path, edit.before, edit.after)
+            if edit.operation == "write":
+                edit.status = self.apply_edit(edit.path, edit.before, edit.after)
+            else:
+                edit.status = self.apply_management(edit)
             if self.audit:
                 self.audit("file_approval", edit.status, request_id=request_id)
             return edit.status

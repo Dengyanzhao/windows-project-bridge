@@ -199,6 +199,8 @@ def verify(folder, remote, edits, external=None):
                 "current_workspace", "list_files", "read_file", "search_text",
                 "propose_edit", "edit_status", "preview_edit", "create_backup",
                 "run_project_command", "project_command_status",
+                "glob_files", "read_tail", "patch_file", "manage_file", "list_presets", "run_preset",
+                "sqlite_query_ro", "host_status", "local_http_probe",
             }
 
             def tool(name, **arguments):
@@ -218,6 +220,13 @@ def verify(folder, remote, edits, external=None):
             assert read["content"] == "测试文件\n"
             preview = tool("preview_edit", path="hello.txt", proposed_content="Updated\n")["structuredContent"]
             assert preview["sha256"] == read["sha256"] and "+Updated" in preview["diff"]
+            assert tool("glob_files", pattern="**/*.txt")["structuredContent"]["files"][0]["path"] == "hello.txt"
+            assert tool("read_tail", path="hello.txt")["structuredContent"]["lines"] == ["测试文件"]
+            assert tool("host_status")["structuredContent"]["logical_cpus"] > 0
+            assert tool("local_http_probe", url="http://127.0.0.1:8000/")["isError"]
+            patch = tool("patch_file", workspace_id=workspace_id, path="hello.txt", expected_sha256=read["sha256"],
+                         edits=[{"old_text": "测试", "new_text": "修改"}], preview_only=True)
+            assert "修改文件" in patch["structuredContent"]["diff"], patch
             assert tool("search_text", query="测试")["structuredContent"]["matches"][0]["path"] == "hello.txt"
             for blocked in ["../outside.txt", ".env", "C:/Windows/win.ini", "hello.txt:secret",
                             "junction/outside.txt", "hardlink.txt", "CON", "hello.txt."]:

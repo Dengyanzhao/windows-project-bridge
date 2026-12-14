@@ -21,10 +21,20 @@ from security import private_name, redact
 
 
 OUTPUT_LIMIT = 24_000
+NATIVE_OUTPUT_LIMIT = 32_000
 CREATE_SUSPENDED = 0x4
 BWRAP_SHA256 = "bf6cf3d4456665f5d80c14eb79a76e0ce87b39a0883e614a161658b4ec33492c"
 DISTRO = "Ubuntu-22.04"
 SAFE_READ_COMMANDS = {"pwd", "ls", "ls -l", "ls -lh", "ls -1", "python3 --version", "git --version"}
+IGNORED_LINK_DIRS = {
+    ".git", ".venv", "venv", "node_modules",
+    "__pycache__", ".pytest_cache", "hf-cache",
+}
+SECRET_ENV_MARKERS = (
+    "API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "SECRET",
+    "TOKEN", "PASSWORD", "CREDENTIAL", "PROVIDER_KEY",
+    "DATABASE_URL", "CONNECTION_STRING",
+)
 
 
 @dataclass(frozen=True)
@@ -51,7 +61,7 @@ class Command:
 
 @dataclass
 class CommandRequest:
-    command: ProjectShell
+    command: ProjectShell | NativePreset
     created: float
     state: str = "pending"
     output: str = ""
@@ -68,6 +78,18 @@ class ProjectShell:
 
     def preview(self):
         return self.script
+
+
+@dataclass(frozen=True)
+class NativePreset:
+    executable: str
+    arguments: tuple[str, ...]
+    display: str
+    name: str = "项目预设"
+    timeout: int = 240
+
+    def preview(self):
+        return self.display or subprocess.list2cmdline([self.executable, *self.arguments])
 
 
 class CommandQueue:
@@ -89,6 +111,13 @@ class CommandQueue:
                 raise ValueError("The project terminal is unavailable.")
             basic_read = self.file_permission == "smart" and script in SAFE_READ_COMMANDS
             return self.enqueue(ProjectShell(script, basic_read), self.file_permission == "full" or basic_read)
+
+    def request_native(self, name, executable, arguments, display="", timeout=240):
+        with self.lock:
+            if self.stopped.is_set() or self.file_permission == "read":
+                raise ValueError("The project terminal is unavailable.")
+            preset = NativePreset(executable, tuple(arguments), display, name=f"预设 {name}", timeout=timeout)
+            return self.enqueue(preset, self.file_permission == "full")
 
     def enqueue(self, command, automatic):
         cutoff = time.monotonic() - 900
@@ -138,7 +167,10 @@ class CommandQueue:
     def run(self, request_id, item):
         started = time.monotonic()
         try:
-            result = run_command(sandbox_command(self.folder, item.command), self.folder, self.stopped)
+            if isinstance(item.command, NativePreset):
+                result = run_native_preset(item.command, self.folder, self.stopped)
+            else:
+                result = run_command(sandbox_command(self.folder, item.command), self.folder, self.stopped)
         except ValueError as exc:
             result = ("failed", None, str(exc), False)
         except (OSError, pywintypes.error):
@@ -192,27 +224,203 @@ def sandbox_command(folder, shell):
     return command
 
 
+def _is_reparse_or_symlink(path, info=None):
+    if info is None:
+        info = path.lstat()
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT) or stat.S_ISLNK(info.st_mode)
+
+
+def has_escaping_link(workspace_root):
+    root = Path(workspace_root).resolve(strict=True)
+    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        base = Path(current)
+        kept_dirs = []
+        for name in dirs:
+            if name.casefold() in IGNORED_LINK_DIRS:
+                continue
+            path = base / name
+            try:
+                info = path.lstat()
+            except OSError:
+                return True
+            if _is_reparse_or_symlink(path, info):
+                try:
+                    if not path.resolve(strict=True).is_relative_to(root):
+                        return True
+                except OSError:
+                    return True
+                continue
+            kept_dirs.append(name)
+        dirs[:] = kept_dirs
+        for name in files:
+            path = base / name
+            try:
+                info = path.lstat()
+            except OSError:
+                return True
+            if _is_reparse_or_symlink(path, info):
+                try:
+                    if not path.resolve(strict=True).is_relative_to(root):
+                        return True
+                except OSError:
+                    return True
+    return False
+
+
+def build_clean_env():
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not any(marker in key.upper() for marker in SECRET_ENV_MARKERS)
+    }
+    env.update({
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+    })
+    return env
+
+
+def decode_bytes(raw):
+    if not raw:
+        return ""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    sample = raw[:200]
+    if b"\x00" in sample and len(raw) % 2 == 0:
+        try:
+            return raw.decode("utf-16-le", errors="replace")
+        except Exception:
+            pass
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError:
+        return raw.decode("utf-8", errors="replace")
+
+
+def run_native_preset(preset, folder, stopped):
+    root = Path(folder).resolve(strict=True)
+    exe = Path(preset.executable)
+    if not exe.is_file() or root not in exe.absolute().parents:
+        return ("failed", None, "Preset executable is missing or outside the workspace.", False)
+    if has_escaping_link(root):
+        return ("failed", None, "Workspace contains a symlink escaping the project root.", False)
+    if stopped.is_set():
+        return ("cancelled", None, "", False)
+
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    job = None
+    if sys.platform == "win32":
+        job = win32job.CreateJobObject(None, f"Local\\WindowsProjectBridge-{secrets.token_hex(16)}")
+        limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        limits["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
+
+    captured = bytearray()
+    max_raw = NATIVE_OUTPUT_LIMIT * 4
+    discarded = threading.Event()
+    state, exit_code = "cancelled", None
+
+    try:
+        proc = subprocess.Popen(
+            [str(exe), *preset.arguments],
+            cwd=str(root),
+            env=build_clean_env(),
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
+        if job is not None:
+            try:
+                win32job.AssignProcessToJobObject(job, int(proc._handle))
+            except pywintypes.error:
+                pass
+
+        def drain():
+            assert proc.stdout is not None
+            try:
+                while chunk := proc.stdout.read(4096):
+                    captured.extend(chunk)
+                    if len(captured) > max_raw:
+                        del captured[:-max_raw]
+                        discarded.set()
+            finally:
+                proc.stdout.close()
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        deadline = time.monotonic() + preset.timeout
+        while not stopped.is_set() and time.monotonic() < deadline:
+            code = proc.poll()
+            if code is not None:
+                state, exit_code = "completed", int(code)
+                break
+            time.sleep(0.05)
+        else:
+            state = "cancelled" if stopped.is_set() else "timed_out"
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            if job is not None:
+                job.Close()
+                job = None
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        reader.join(timeout=2)
+    finally:
+        if job is not None:
+            job.Close()
+
+    decoded = redact(decode_bytes(bytes(captured)).strip())
+    if state == "timed_out":
+        decoded = redact(f"Preset timed out after {preset.timeout}s.\n{decoded}".strip())
+        state = "failed"
+    truncated = discarded.is_set() or len(decoded) > NATIVE_OUTPUT_LIMIT
+    return state, exit_code, decoded[-NATIVE_OUTPUT_LIMIT:], truncated
+
+
 def check_project_links(folder):
     def failed(error):
         raise error
 
+    root = Path(folder).resolve(strict=True)
     masks = []
-    for directory, folders, files in os.walk(folder, onerror=failed, followlinks=False):
+    for directory, folders, files in os.walk(root, onerror=failed, followlinks=False):
         for entry in (*folders, *files):
             path = Path(directory) / entry
             info = path.lstat()
             masked = private_name(entry)
-            reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            if not reparse and masked:
-                destination = "/workspace/" + path.relative_to(folder).as_posix()
-                if stat.S_ISDIR(info.st_mode):
+            reparse = _is_reparse_or_symlink(path, info)
+            if not reparse and stat.S_ISDIR(info.st_mode):
+                if masked:
+                    destination = "/workspace/" + path.relative_to(root).as_posix()
                     folders.remove(entry)
                     masks.extend(("--tmpfs", destination, "--remount-ro", destination))
                     continue
-                if stat.S_ISREG(info.st_mode):
-                    masks.extend(("--ro-bind", "/dev/null", destination))
+                if entry.casefold() in IGNORED_LINK_DIRS:
+                    folders.remove(entry)
                     continue
-            if reparse or (stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
+            if not reparse and masked and stat.S_ISREG(info.st_mode):
+                destination = "/workspace/" + path.relative_to(root).as_posix()
+                masks.extend(("--ro-bind", "/dev/null", destination))
+                continue
+            if reparse:
+                try:
+                    if not path.resolve(strict=True).is_relative_to(root):
+                        raise ValueError("The project contains a linked folder or file. Use a project without links for terminal commands.")
+                except OSError:
+                    raise ValueError("The project contains a linked folder or file. Use a project without links for terminal commands.") from None
+                if stat.S_ISDIR(info.st_mode) and entry in folders:
+                    folders.remove(entry)
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
                 raise ValueError("The project contains a linked folder or file. Use a project without links for terminal commands.")
     return tuple(masks)
 
@@ -283,8 +491,14 @@ def run_command(command, folder, stopped):
             if not end:
                 break
             output = remainder
-    try:
-        decoded = output.decode("utf-8")
-    except UnicodeError:
-        decoded = output.decode("mbcs", errors="replace")
+    sample = output[:200]
+    if output.startswith((b"\xff\xfe", b"\xfe\xff")):
+        decoded = output.decode("utf-16", errors="replace")
+    elif len(sample) >= 8 and sample[1::2].count(0) > len(sample) // 4:
+        decoded = output.decode("utf-16-le", errors="replace")
+    else:
+        try:
+            decoded = output.decode("utf-8")
+        except UnicodeError:
+            decoded = output.decode("mbcs", errors="replace")
     return state, exit_code, decoded, discarded.is_set()

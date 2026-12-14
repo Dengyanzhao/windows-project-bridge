@@ -5,7 +5,7 @@ import secrets
 import time
 from functools import wraps
 from html import escape
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import pywintypes
@@ -17,10 +17,16 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from mcp.types import ToolAnnotations
-from pydantic import AnyHttpUrl, Field
+from pydantic import AnyHttpUrl, BaseModel, Field
 from starlette.responses import HTMLResponse, JSONResponse
 
 from security import redact, redact_result
+import workspace_tools as features
+
+
+class Replacement(BaseModel):
+    old_text: str = Field(min_length=1, max_length=131072)
+    new_text: str = Field(max_length=131072)
 
 
 SCOPE = "workspace"
@@ -272,6 +278,75 @@ def build_app(current_project, emit, origin, bind, pin, local_token=None, requir
                 "allow_edits": project.allow_edits, "file_permission": project.file_permission,
                 "profile": "general",
                 "terminal": "Ubuntu Bash, mounted project at /workspace, offline"}
+
+    @tool(READ)
+    def glob_files(pattern: Annotated[str, Field(min_length=1, max_length=200)], path: str = ".",
+                   max_results: Annotated[int, Field(ge=1, le=500)] = 100) -> dict[str, Any]:
+        """Find project files by glob, e.g. **/*.py. Returns size and modification time."""
+        return perform(features.glob_files, current_project(), pattern, path, max_results)
+
+    @tool(READ)
+    def read_tail(path: str, tail_lines: Annotated[int, Field(ge=1, le=500)] = 100) -> dict[str, Any]:
+        """Read the last lines of a UTF-8 project log, scanning at most 128 KiB."""
+        return perform(features.read_tail, current_project(), path, tail_lines)
+
+    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
+    def patch_file(workspace_id: str, path: str, expected_sha256: str,
+                   edits: Annotated[list[Replacement], Field(min_length=1, max_length=40)],
+                   preview_only: bool = False) -> dict[str, Any]:
+        """Replace unique non-overlapping original text spans. Use preview_only to check the diff first."""
+        return perform(workspace(workspace_id).patch, path, expected_sha256, edits, preview_only)
+
+    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
+    def manage_file(workspace_id: str, operation: Literal["move", "rename", "delete"], path: str,
+                    expected_sha256: str, destination: str = "") -> dict[str, Any]:
+        """Move, rename or delete one backed-up project text file. Destinations must not exist."""
+        return perform(workspace(workspace_id).manage, operation, path, expected_sha256, destination)
+
+    @tool(READ)
+    def list_presets() -> dict[str, Any]:
+        """Detect languages, project files and available native (.venv) or offline WSL build/test presets."""
+        project = current_project()
+        info, commands = features.detect(project)
+        return {**info, "presets": [
+            {
+                "id": name,
+                "command": spec["command"],
+                "runner": spec["runner"],
+                "approval": project.file_permission != "full",
+            }
+            for name, spec in commands.items()
+        ]}
+
+    @tool(ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
+    def run_preset(workspace_id: str, preset_id: str) -> dict[str, Any]:
+        """Run a detected preset (native .venv allowlist or WSL sandbox). Poll project_command_status with the request_id."""
+        project = workspace(workspace_id)
+        _, commands = features.detect(project)
+        if preset_id not in commands:
+            raise ValueError("Unknown preset. Run list_presets again.")
+        spec = commands[preset_id]
+        if spec.get("runner") == "native":
+            return project.commands.request_native(
+                preset_id, spec["exe"], spec["args"], display=spec["command"],
+            )
+        return project.commands.request_shell(spec["command"])
+
+    @tool(READ)
+    def sqlite_query_ro(path: str, sql: Annotated[str, Field(min_length=1, max_length=4096)],
+                        max_rows: Annotated[int, Field(ge=1, le=200)] = 50) -> dict[str, Any]:
+        """Run one bounded SQLite SELECT or PRAGMA table_info on a project database."""
+        return perform(features.sqlite_query, current_project(), path, sql, max_rows)
+
+    @tool(READ)
+    def host_status() -> dict[str, Any]:
+        """Read free project disk space, physical memory usage and logical processor count."""
+        return perform(features.host_status, current_project())
+
+    @tool(ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    def local_http_probe(url: str, method: Literal["HEAD", "GET"] = "HEAD") -> dict[str, Any]:
+        """Check an exact loopback URL approved locally for this folder, without redirects or credentials."""
+        return perform(features.local_probe, current_project(), url, method)
 
     @tool(READ)
     def list_files(path: str = ".") -> dict[str, Any]:

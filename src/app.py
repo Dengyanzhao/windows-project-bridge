@@ -61,6 +61,8 @@ class Session:
             raise ValueError("请选择与桥接软件和设置目录分开的项目文件夹。")
         if self.settings_dir:
             project.audit = Audit(self.settings_dir / "logs", project.workspace_id, self.emit)
+            data = Settings(self.settings_dir).data
+            project.probe_urls = tuple(data.get("probes", {}).get(str(project.root).casefold(), []))
         project.commands = CommandQueue(project.root, self.emit, project.file_permission, audit=project.audit)
         return project
 
@@ -243,7 +245,7 @@ class Window:
         self.pending = []
         self.oauth_log = []
         self.permission_tiles = {}
-        root.title("Windows 项目桥接 v2.3.1")
+        root.title("Windows 项目桥接 v2.4.1")
         root.geometry("1080x730")
         root.minsize(880, 680)
         root.configure(bg="#eef3f0")
@@ -336,7 +338,8 @@ class Window:
             description.pack(anchor="w", padx=28, pady=(0, 4))
             self.permission_tiles[key] = (tile, radio, description)
         ttk.Checkbutton(project, text="启动时恢复上次项目", variable=self.auto_start,
-                        command=self.save_preferences).grid(row=6, columnspan=2, sticky="w", pady=(3, 0))
+                        command=self.save_preferences).grid(row=6, column=0, sticky="w", pady=(3, 0))
+        ttk.Button(project, text="本机探测地址", command=self.edit_probes).grid(row=6, column=1, sticky="e")
 
         connection = ttk.Frame(page, style="Card.TFrame", padding=16, borderwidth=1, relief="solid")
         connection.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
@@ -440,6 +443,28 @@ class Window:
         self.update_review()
         self.log(f"已启用项目  {self.session.project.root.name}")
         return True
+
+    def edit_probes(self):
+        if not self.directory.get():
+            messagebox.showinfo("本机探测地址", "请先选择项目。", parent=self.root)
+            return
+        key = str(Path(self.directory.get()).resolve()).casefold()
+        probes = dict(self.settings.data.get("probes", {}))
+        raw = simpledialog.askstring(
+            "本机探测地址", "仅允许当前项目检查这些 HTTP 地址。多个地址用空格分开，留空可清除。\n"
+            "例如 http://127.0.0.1:8000/health", initialvalue=" ".join(probes.get(key, [])), parent=self.root,
+        )
+        if raw is None:
+            return
+        urls = raw.split()
+        if any(not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):[0-9]{1,5}(?:/[^?#\s]*)?", url)
+               or not 1 <= int(url.split(":")[2].split("/")[0]) <= 65535 for url in urls):
+            messagebox.showerror("无效地址", "请使用本机 HTTP 地址、明确端口和路径。", parent=self.root)
+            return
+        probes[key] = urls
+        self.save_preferences(probes=probes)
+        if self.session:
+            self.session.project.probe_urls = tuple(self.settings.data.get("probes", {}).get(key, []))
 
     def forget_pairing(self):
         if not self.session and self.fixed_origin and messagebox.askokcancel(
@@ -671,7 +696,8 @@ class Window:
             dialog.destroy()
 
         ttk.Button(actions, text="拒绝", command=lambda: decide(False)).pack(side="right")
-        ttk.Button(actions, text="批准写入", command=lambda: decide(True), style="Primary.TButton").pack(side="right", padx=8)
+        label = {"write": "批准写入", "delete": "批准删除", "move": "批准移动", "rename": "批准重命名"}[edit.operation]
+        ttk.Button(actions, text=label, command=lambda: decide(True), style="Primary.TButton").pack(side="right", padx=8)
 
 
 if __name__ == "__main__":

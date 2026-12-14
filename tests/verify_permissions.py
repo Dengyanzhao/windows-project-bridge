@@ -3,10 +3,14 @@ import os
 import tempfile
 import time
 import json
+import sqlite3
+from types import SimpleNamespace
+from workspace_tools import detect, sqlite_query, read_tail
 from pathlib import Path
 
-from commands import CommandQueue
+from commands import CommandQueue, build_clean_env, decode_bytes, has_escaping_link
 from project import Project
+from security import redact
 from audit import Audit
 
 
@@ -92,7 +96,13 @@ def verify_project_tools(parent):
     root.mkdir()
     (root / "config.json").write_text('{"layout":"compact"}', encoding="utf-8")
     (root / "plain.txt").write_text("old text", encoding="utf-8")
-    (root / "cache.sqlite").write_bytes(b"SQLite fixture")
+    connection = sqlite3.connect(root / "cache.sqlite")
+    with connection:
+        connection.executescript(
+            "CREATE TABLE demo (name, password, tokens, auth_token); "
+            "INSERT INTO demo VALUES ('a','s',128,'secret-tok'),('b','t',256,'secret-tok2');"
+        )
+    connection.close()
     output = parent / "private"
     project = Project(root, "ask", lambda *_: None, output / "backups")
     project.audit = Audit(output / "logs", project.workspace_id, lambda *_: None)
@@ -114,7 +124,108 @@ def verify_project_tools(parent):
     backups = [json.loads(path.read_text(encoding="utf-8")) for path in (output / "backups").rglob("*.json")]
     assert any(item["path"] == "plain.txt" and item["content_base64"] == "b2xkIHRleHQ=" for item in backups)
     assert "file_approval" in next((output / "logs").glob("*.jsonl")).read_text(encoding="utf-8")
+    assert sqlite_query(project, "cache.sqlite", "SELECT name, tokens FROM demo", 1)["truncated"]
+    assert sqlite_query(project, "cache.sqlite", "SELECT tokens FROM demo", 2)["rows"] == [[128], [256]]
+    assert sqlite_query(project, "cache.sqlite", "PRAGMA table_info(demo)", 20)["rows"]
+    for sql in ("DELETE FROM demo", "SELECT password FROM demo", "SELECT auth_token FROM demo",
+                "SELECT 1; SELECT 2", "ATTACH 'other' AS b"):
+        try:
+            sqlite_query(project, "cache.sqlite", sql, 20)
+        except ValueError:
+            continue
+        raise AssertionError("Unexpected SQL access")
+    assert redact('tokenizer = "bpe"\nmax_tokens = 128\n') == 'tokenizer = "bpe"\nmax_tokens = 128\n'
+    assert redact('auth_token = "abc"\ntoken = "xyz"\n') == 'auth_token = [REDACTED]\ntoken = [REDACTED]\n'
+    (root / "tests").mkdir()
+    (root / "tests/test_sample.py").write_bytes(b"pass\n")
+    assert "unit_tests" in detect(project)[1]
+    (root / "large.log").write_bytes(b"x\n" * 100000 + b"password=private\nlast\n")
+    assert read_tail(project, "large.log", 2)["lines"] == ["password=[REDACTED]", "last"]
+    digest = project.read("plain.txt", 1, 1)["sha256"]
+    pending = project.patch("plain.txt", digest, [SimpleNamespace(old_text="updated", new_text="final")], False)
+    assert project.decide(pending["request_id"], True) == "applied"
+    assert (root / "plain.txt").read_bytes() == b"final text"
+    digest = project.read("plain.txt", 1, 1)["sha256"]
+    pending = project.manage("rename", "plain.txt", digest, "renamed.txt")
+    assert project.decide(pending["request_id"], True) == "applied"
+    pending = project.manage("delete", "renamed.txt", digest, "")
+    assert project.decide(pending["request_id"], False) == "rejected"
+    assert (root / "renamed.txt").exists()
     print("PASS: generic configuration, text preview, manual and automatic backups, approval and audit")
+
+
+def verify_native_presets(parent):
+    import shutil
+    import sys
+
+    root = parent / "native-project"
+    root.mkdir()
+    scripts = root / ".venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    # Copy the current test venv python.exe + pyvenv.cfg so native execution works without WSL
+    venv_root = Path(sys.executable).resolve().parent.parent
+    shutil.copy2(sys.executable, scripts / "python.exe")
+    if (venv_root / "pyvenv.cfg").is_file():
+        shutil.copy2(venv_root / "pyvenv.cfg", root / ".venv" / "pyvenv.cfg")
+    (root / ".venv" / "Lib" / "site-packages" / "pytest").mkdir(parents=True)
+
+    tests = root / "tests"
+    tests.mkdir()
+    (tests / "test_native.py").write_text(
+        "import os, unittest\n"
+        "class TestNative(unittest.TestCase):\n"
+        "    def test_env_and_utf8(self):\n"
+        "        self.assertIsNone(os.environ.get('TEST_BRIDGE_API_KEY'))\n"
+        "        self.assertIsNone(os.environ.get('TEST_BRIDGE_AUTH_TOKEN'))\n"
+        "        self.assertEqual(os.environ.get('HF_HUB_OFFLINE'), '1')\n"
+        "        self.assertEqual(os.environ.get('PYTHONUTF8'), '1')\n"
+        "        print('中文输出正常 tokenizer=bpe tokens=42')\n",
+        encoding="utf-8",
+    )
+
+    # Create a junction inside ignored runtime/hf-cache (must NOT block native preset)
+    hf_cache = root / "runtime" / "hf-cache"
+    hf_cache.mkdir(parents=True)
+    outside = parent / "outside-target"
+    outside.mkdir()
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(hf_cache / "cached-link"))
+
+    project = Project(root, "full", lambda *_: None)
+    info, presets = detect(project)
+    assert info["venv_present"] is True
+    assert presets["unit_tests"]["runner"] == "native", presets
+    assert presets["pytest"]["runner"] == "native", presets
+    assert not has_escaping_link(root)
+
+    os.environ["TEST_BRIDGE_API_KEY"] = "sk-test-secret-1234567890"
+    os.environ["TEST_BRIDGE_AUTH_TOKEN"] = "tok-secret"
+    try:
+        clean = build_clean_env()
+        assert "TEST_BRIDGE_API_KEY" not in clean and "TEST_BRIDGE_AUTH_TOKEN" not in clean
+        assert clean["HF_HUB_OFFLINE"] == "1" and clean["PYTHONUTF8"] == "1"
+
+        queue = CommandQueue(root, lambda *_: None, "full")
+        spec = presets["unit_tests"]
+        job = queue.request_native("unit_tests", spec["exe"], spec["args"], display=spec["command"])
+        done = result(queue, job)
+        assert done["status"] == "completed" and done["exit_code"] == 0, done
+        assert "Ran 1 test" in done["output"] and "中文输出正常 tokenizer=bpe tokens=42" in done["output"], done
+
+        # UTF-16LE decoding check
+        assert decode_bytes("你好UTF16".encode("utf-16-le")) == "你好UTF16"
+
+        # Escaping junction outside ignored dirs MUST be rejected
+        if os.name == "nt":
+            _winapi.CreateJunction(str(outside), str(root / "escape-dir"))
+            assert has_escaping_link(root)
+            blocked = result(queue, queue.request_native("unit_tests", spec["exe"], spec["args"], display=spec["command"]))
+            assert blocked["status"] == "failed" and "escaping" in blocked["output"], blocked
+    finally:
+        os.environ.pop("TEST_BRIDGE_API_KEY", None)
+        os.environ.pop("TEST_BRIDGE_AUTH_TOKEN", None)
+    print("PASS: native .venv presets, env sanitization, UTF-16LE decode, and escaping symlink guard")
 
 
 with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent, ignore_cleanup_errors=True) as directory:
@@ -122,3 +233,4 @@ with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent, ign
     root.mkdir()
     verify_policy(root)
     verify_project_tools(Path(directory))
+    verify_native_presets(Path(directory))

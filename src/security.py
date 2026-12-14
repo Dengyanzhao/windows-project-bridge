@@ -18,7 +18,11 @@ DATABASE_SUFFIXES = {
 ASSIGNMENT = re.compile(
     r"""(?i)(?<![\w-])(["']?[\w-]{1,128}["']?)([ \t]*[:=][ \t]*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,}\];]+)"""
 )
-SECRET_FIELD = re.compile(r"(?i)api[-_]?key|access[-_]?key|private[-_]?key|password|secret|token|credential")
+SECRET_FIELD = re.compile(
+    r"(?i)api[-_]?key|access[-_]?key|private[-_]?key|provider[-_]?key|"
+    r"password|passwd|secret|credential|"
+    r"(?:auth|access|refresh|bearer|id|session|csrf|oauth|bot|github|api)[-_]?token\b|\btoken\b"
+)
 BEARER = re.compile(r"(?i)(\bBearer[ \t]+)[A-Za-z0-9._~+/-]+={0,2}")
 KEY = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})")
 PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)",
